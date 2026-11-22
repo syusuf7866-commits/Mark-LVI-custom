@@ -256,21 +256,21 @@ class PiperTTS:
         return loaded
 
     def _pick(self, language: str) -> str:
-        """Which voice speaks this turn.
-
-        The chosen voice unless the user is speaking another language and a
-        voice for it is already here. Downloading mid-sentence is deliberately
-        not attempted: sixty megabytes of silence is a worse answer than the
-        wrong accent."""
-        if not (self.follow and language):
-            return self.voice
+        """Which voice speaks this turn — strictly restricted to Hindi or English."""
+        if not language:
+            try:
+                from core.language_manager import get_language_code
+                language = get_language_code()
+            except Exception:
+                language = "hi"
         code = language.split("-")[0].split("_")[0].lower()
+        if code == "ur":
+            code = "hi"
+        if code not in ("hi", "en"):
+            code = "hi"
+
         if self.voice and language_of(self.voice) == code:
             return self.voice
-        # `installed()` reads the folder, and this runs on every sentence.
-        # Cached for a few seconds: a voice appearing mid-conversation is
-        # possible (a download just finished) but not something to pay a disk
-        # scan per utterance to notice.
         now = time.monotonic()
         if now - self._scan_at > 5.0:
             self._scan, self._scan_at = installed(), now
@@ -355,20 +355,21 @@ class PiperTTS:
 
     # -- for the panel ------------------------------------------------------
     def voices(self) -> list[tuple[str, str]]:
-        """(name, label) for the dropdown — everything Piper publishes, with
-        what is already downloaded marked, ordered so a language somebody is
-        looking for is findable."""
+        """(name, label) for the dropdown — strictly restricted to Hindi and English voices."""
         cat = catalog()
         here = set(installed())
         rows = []
         for name in sorted(cat or {k: {} for k in here}):
             meta = (cat or {}).get(name, {})
+            lang_code = language_of(name)
+            if lang_code not in ("hi", "en"):
+                continue  # Exclude all unsupported languages
             native = meta.get("name_native") or meta.get("name_english") or ""
             mark = "* " if name in here else "  "
             rows.append((name, f"{mark}{name}"
                                f"{'   (' + native + ')' if native else ''}"))
         for name in sorted(here):
-            if not any(n == name for n, _ in rows):
+            if language_of(name) in ("hi", "en") and not any(n == name for n, _ in rows):
                 rows.append((name, f"* {name}"))
         return rows
 

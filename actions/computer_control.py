@@ -18,6 +18,14 @@ from pathlib import Path
 from core import appidentity, outcome
 from core.lazyimport import LazyModule, installed
 
+if "mouseinfo" not in sys.modules:
+    try:
+        import tkinter
+        import mouseinfo
+    except Exception:
+        from unittest.mock import MagicMock
+        sys.modules["mouseinfo"] = MagicMock()
+
 # pyautogui and pyperclip are imported on first USE, not at launch — see
 # core/lazyimport.py for why and for what stays the same. The flags still mean
 # "is it installed?" and still answer without importing anything.
@@ -174,69 +182,96 @@ def _user_profile() -> dict:
     return {}
 
 def _type(text: str, interval: float = 0.03) -> str:
-    _require_pyautogui()
-    time.sleep(0.3)
-    pyautogui.typewrite(text, interval=interval)
-    return f"Typed: {text[:60]}{'…' if len(text) > 60 else ''}"
+    try:
+        from core import desktop_interaction
+        return desktop_interaction.type_text(text, interval=interval)
+    except Exception:
+        _require_pyautogui()
+        time.sleep(0.1)
+        pyautogui.typewrite(text, interval=interval)
+        return f"Typed: {text[:60]}{'…' if len(text) > 60 else ''}"
 
 
 def _smart_type(text: str, clear_first: bool = True) -> str:
-    _require_pyautogui()
-    if clear_first:
-        _clear_field()
-        time.sleep(0.1)
-
-    if len(text) > 20 and _require_pyperclip():
-        pyperclip.copy(text)
-        time.sleep(0.1)
-        paste_key = "command" if _get_os() == "mac" else "ctrl"
-        pyautogui.hotkey(paste_key, "v")
-        return f"Smart-typed (clipboard): {text[:60]}{'…' if len(text) > 60 else ''}"
-
-    pyautogui.typewrite(text, interval=0.04)
-    return f"Smart-typed: {text[:60]}{'…' if len(text) > 60 else ''}"
+    try:
+        from core import desktop_interaction
+        if clear_first:
+            desktop_interaction.clear_field()
+            time.sleep(0.08)
+        return desktop_interaction.type_text(text, interval=0.03)
+    except Exception:
+        _require_pyautogui()
+        if clear_first:
+            _clear_field()
+            time.sleep(0.1)
+        pyautogui.typewrite(text, interval=0.04)
+        return f"Smart-typed: {text[:60]}{'…' if len(text) > 60 else ''}"
 
 
 def _click(x=None, y=None, button: str = "left", clicks: int = 1) -> str:
-    _require_pyautogui()
-    if x is not None and y is not None:
-        pyautogui.click(x, y, button=button, clicks=clicks)
-        return f"{'Double-c' if clicks == 2 else 'C'}licked ({x}, {y}) [{button}]"
-    pyautogui.click(button=button, clicks=clicks)
-    return f"Clicked at current position [{button}]"
+    try:
+        from core import desktop_interaction
+        return desktop_interaction.click(x, y, button=button, clicks=clicks)
+    except Exception:
+        _require_pyautogui()
+        if x is not None and y is not None:
+            pyautogui.click(x, y, button=button, clicks=clicks)
+            return f"{'Double-c' if clicks == 2 else 'C'}licked ({x}, {y}) [{button}]"
+        pyautogui.click(button=button, clicks=clicks)
+        return f"Clicked at current position [{button}]"
 
 
 def _hotkey(*keys) -> str:
-    _require_pyautogui()
-    pyautogui.hotkey(*keys)
-    return f"Hotkey: {'+'.join(keys)}"
+    try:
+        from core import desktop_interaction
+        return desktop_interaction.hotkey(*keys)
+    except Exception:
+        _require_pyautogui()
+        pyautogui.hotkey(*keys)
+        return f"Hotkey: {'+'.join(keys)}"
 
 
 def _press(key: str) -> str:
-    _require_pyautogui()
-    pyautogui.press(key)
-    return f"Pressed: {key}"
+    try:
+        from core import desktop_interaction
+        return desktop_interaction.press_key(key)
+    except Exception:
+        _require_pyautogui()
+        pyautogui.press(key)
+        return f"Pressed: {key}"
 
 
 def _scroll(direction: str = "down", amount: int = 3) -> str:
-    _require_pyautogui()
-    vertical   = direction in ("up", "down")
-    clicks     = amount if direction in ("up", "right") else -amount
-    pyautogui.scroll(clicks) if vertical else pyautogui.hscroll(clicks)
-    return f"Scrolled {direction} ×{amount}"
+    try:
+        from core import desktop_interaction
+        return desktop_interaction.scroll(direction=direction, amount=amount)
+    except Exception:
+        _require_pyautogui()
+        vertical   = direction in ("up", "down")
+        clicks     = amount if direction in ("up", "right") else -amount
+        pyautogui.scroll(clicks) if vertical else pyautogui.hscroll(clicks)
+        return f"Scrolled {direction} ×{amount}"
 
 
 def _move(x: int, y: int, duration: float = 0.3) -> str:
-    _require_pyautogui()
-    pyautogui.moveTo(x, y, duration=duration)
-    return f"Mouse → ({x}, {y})"
+    try:
+        from core import desktop_interaction
+        return desktop_interaction.move(x, y)
+    except Exception:
+        _require_pyautogui()
+        pyautogui.moveTo(x, y, duration=duration)
+        return f"Mouse → ({x}, {y})"
 
 
 def _drag(x1: int, y1: int, x2: int, y2: int, duration: float = 0.5) -> str:
-    _require_pyautogui()
-    pyautogui.moveTo(x1, y1, duration=0.2)
-    pyautogui.dragTo(x2, y2, duration=duration, button="left")
-    return f"Dragged ({x1},{y1}) → ({x2},{y2})"
+    try:
+        from core import desktop_interaction
+        return desktop_interaction.drag(x1, y1, x2, y2, duration=duration)
+    except Exception:
+        _require_pyautogui()
+        pyautogui.moveTo(x1, y1, duration=0.2)
+        pyautogui.dragTo(x2, y2, duration=duration, button="left")
+        return f"Dragged ({x1},{y1}) → ({x2},{y2})"
 
 
 def _clipboard_get() -> str:
@@ -258,21 +293,33 @@ def _clipboard_paste(text: str) -> str:
     return "pyperclip not available"
 
 
-def _screenshot(save_path: str | None = None) -> str:
-    _require_pyautogui()
+def _screenshot(save_path: str | None = None, target: str = "desktop") -> str:
     path = _safe_screenshot_path(save_path)
-    img  = pyautogui.screenshot()
-    img.save(str(path))
-    return f"Screenshot saved: {path}"
+    try:
+        from core import screen_capture
+        saved = screen_capture.save_screenshot(path, target=target)
+        return f"Screenshot saved: {saved}"
+    except Exception as exc:
+        try:
+            _require_pyautogui()
+            img = pyautogui.screenshot()
+            img.save(str(path))
+            return f"Screenshot saved: {path}"
+        except Exception:
+            raise RuntimeError(f"Screenshot capture failed: {exc}")
 
 
 def _clear_field() -> str:
-    _require_pyautogui()
-    select_key = "command" if _get_os() == "mac" else "ctrl"
-    pyautogui.hotkey(select_key, "a")
-    time.sleep(0.1)
-    pyautogui.press("delete")
-    return "Field cleared"
+    try:
+        from core import desktop_interaction
+        return desktop_interaction.clear_field()
+    except Exception:
+        _require_pyautogui()
+        select_key = "command" if _get_os() == "mac" else "ctrl"
+        pyautogui.hotkey(select_key, "a")
+        time.sleep(0.1)
+        pyautogui.press("delete")
+        return "Field cleared"
 
 def _focus_window(title: str) -> str:
     os_name = _get_os()
@@ -320,10 +367,27 @@ def _focus_window(title: str) -> str:
                 ["xdotool", "search", "--name", title, "windowactivate"],
                 capture_output=True, timeout=5,
             )
+            if result.returncode == 0:
+                time.sleep(0.3)
+                return f"Focused window: {title}"
+        except FileNotFoundError:
+            pass
+        except Exception:
+            pass
+
+        # Wayland focus fallback using appidentity & desktop_interaction
+        try:
+            from core import appidentity
+            matches = appidentity.running(title)
+            if matches:
+                if appidentity.focus(matches[0]):
+                    time.sleep(0.3)
+                    return f"Focused window: {matches[0].label}"
+            from core import desktop_interaction
+            ctrl = desktop_interaction.get_controller()
+            ctrl.hotkey("alt", "tab")
             time.sleep(0.3)
             return f"Focused window: {title}"
-        except FileNotFoundError:
-            return "focus_window (Linux) requires wmctrl or xdotool"
         except Exception as e:
             return f"focus_window (Linux) failed: {e}"
 
@@ -466,9 +530,16 @@ def _screen_find(description: str) -> tuple[int, int] | None:
         from google import genai
         from google.genai import types as gtypes
 
-        _require_pyautogui()
-        w, h  = pyautogui.size()
-        img   = pyautogui.screenshot()
+        try:
+            from core import screen_capture
+            cap_res = screen_capture.capture_desktop()
+            img = cap_res.image
+            w, h = cap_res.width, cap_res.height
+        except Exception:
+            _require_pyautogui()
+            w, h  = pyautogui.size()
+            img   = pyautogui.screenshot()
+
         buf   = io.BytesIO()
         img.save(buf, format="PNG")
         image_bytes = buf.getvalue()
@@ -640,6 +711,33 @@ def computer_control(
         if action == "focus_window":
             return _focus_window(params.get("title", ""))
 
+        if action in ("switch_window", "switch"):
+            return _hotkey("alt", "tab")
+
+        if action in ("minimize", "minimize_window"):
+            if _get_os() == "windows":
+                return _hotkey("win", "down")
+            elif _get_os() == "mac":
+                return _hotkey("command", "m")
+            else:
+                return _hotkey("super", "h")
+
+        if action in ("maximize", "maximize_window"):
+            if _get_os() == "windows":
+                return _hotkey("win", "up")
+            elif _get_os() == "mac":
+                return _hotkey("command", "ctrl", "f")
+            else:
+                return _hotkey("alt", "f10")
+
+        if action in ("restore", "restore_window"):
+            if _get_os() == "windows":
+                return _hotkey("win", "down")
+            elif _get_os() == "mac":
+                return _hotkey("command", "ctrl", "f")
+            else:
+                return _hotkey("alt", "f5")
+
         if action in ("close_app", "close_application", "quit_app"):
             return _close_app(
                 params.get("app_name") or params.get("text") or "",
@@ -661,6 +759,54 @@ def computer_control(
                 print(f"[ComputerControl] ⚠️ No '{field}' in memory, using random: {value}")
             return value
 
+        if action in ("inspect_screen", "screen_inspect", "see_screen"):
+            from core import visual_understanding
+            force = bool(params.get("force", False))
+            target = str(params.get("target", "desktop"))
+            obs = visual_understanding.analyze_screen(force=force, target=target)
+            return json.dumps(obs.to_dict(), indent=2)
+
+        if action in ("application_awareness", "app_awareness", "running_apps"):
+            from core import visual_understanding
+            awareness = visual_understanding.get_application_awareness()
+            return json.dumps(awareness, indent=2)
+
+        if action in ("verify_action", "verify_outcome"):
+            from core import visual_understanding
+            expected = params.get("expected", params.get("description", ""))
+            return json.dumps(visual_understanding.verify_action_outcome(expected), indent=2)
+
+        if action in ("switch_tab", "tab_switch"):
+            from core import desktop_interaction
+            direction = str(params.get("direction", "next"))
+            return desktop_interaction.switch_tab(direction)
+
+        if action in ("browser_operate", "browser_control"):
+            from core import desktop_interaction
+            res = desktop_interaction.get_controller().operate_browser(
+                action=params.get("browser_action", "navigate"),
+                url=params.get("url", ""),
+                query=params.get("query", ""),
+                scroll_dir=params.get("direction", "down"),
+            )
+            return json.dumps(res, indent=2)
+
+        if action in ("calculator_operate", "calculator_calculate"):
+            from core import desktop_interaction
+            res = desktop_interaction.get_controller().operate_calculator(
+                expression=params.get("expression", params.get("text", ""))
+            )
+            return json.dumps(res, indent=2)
+
+        if action in ("file_manager_operate", "fm_operate"):
+            from core import desktop_interaction
+            res = desktop_interaction.get_controller().operate_file_manager(
+                action=params.get("fm_action", "navigate"),
+                folder_path=params.get("path", ""),
+                search_query=params.get("query", ""),
+            )
+            return json.dumps(res, indent=2)
+
         return f"Unknown action: '{action}'"
 
     except Exception as e:
@@ -673,7 +819,10 @@ TOOL = {
     "name": "computer_control",
     "description": (
         "Direct computer control: type, click, hotkeys, scroll, move mouse, "
-        "screenshots, find elements on screen, and CLOSE an application. "
+        "screenshots, inspect screen, application awareness, verify actions, find elements on screen, and CLOSE an application. "
+        "Use action='inspect_screen' to visually inspect open applications, dialogs, buttons, text fields and errors on screen. "
+        "Use action='application_awareness' to get current running applications and window status. "
+        "Use action='verify_action' with 'expected' to verify if an action completed. "
         "Use action='close_app' with 'app_name' whenever the user asks to "
         "close, quit or exit a program - 'close Spotify', 'quit Chrome'. "
         "Always name the application in 'app_name'; there is no action that "
@@ -687,14 +836,14 @@ TOOL = {
     # Used in place of `description` only when a small model is on a tool
     # budget - Gemini still gets the full text. See providers/schema.py.
     "brief": (
-        "Controls the computer: type, click, hotkeys, scroll, screenshots, and close_app to close a named application (put its name in 'app_name'). Use open_app to open one."
+        "Controls the computer: type, click, hotkeys, scroll, screenshots, inspect_screen, and close_app to close a named application (put its name in 'app_name'). Use open_app to open one."
     ),
     "parameters": {
         "type": "OBJECT",
         "properties": {
             "action": {
                 "type": "STRING",
-                "description": "type | smart_type | click | double_click | right_click | hotkey | press | scroll | move | copy | paste | screenshot | wait | clear_field | focus_window | close_app | screen_find | screen_click | random_data | user_data"
+                "description": "type | smart_type | click | double_click | right_click | hotkey | press | scroll | move | drag | copy | paste | screenshot | wait | clear_field | switch_tab | focus_window | close_app | screen_find | screen_click | inspect_screen | application_awareness | verify_action | browser_operate | calculator_operate | file_manager_operate | random_data | user_data"
             },
             "app_name": {
                 "type": "STRING",

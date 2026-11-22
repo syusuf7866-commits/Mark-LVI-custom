@@ -12,7 +12,7 @@ from urllib.parse import quote_plus
 try:
     import pyautogui
     _PYAUTOGUI = True
-except ImportError:
+except Exception:
     _PYAUTOGUI = False
 
 try:
@@ -64,14 +64,19 @@ def _get_api_key() -> str:
 
 def _open_url(url: str) -> None:
     try:
-        if is_mac():
-            subprocess.Popen(["open", url])
-        elif is_linux():
-            subprocess.Popen(["xdg-open", url])
-        else:
-            subprocess.Popen(["cmd", "/c", "start", "", url], shell=False)
+        from core.firefox_controller import get_firefox_controller
+        get_firefox_controller().open_tab(url)
     except Exception as e:
         print(f"[YouTube] ⚠️ open_url failed: {e}")
+        try:
+            if is_mac():
+                subprocess.Popen(["open", url])
+            elif is_linux():
+                subprocess.Popen(["xdg-open", url])
+            else:
+                subprocess.Popen(["cmd", "/c", "start", "", url], shell=False)
+        except Exception:
+            pass
 
 def _scrape_first_video_url(query: str) -> str | None:
 
@@ -284,13 +289,23 @@ def _scrape_trending(region: str = "TR", max_results: int = 8) -> list[dict]:
 def _handle_play(parameters: dict, player) -> str:
     query = parameters.get("query", "").strip()
     if not query:
-        return "Please tell me what you'd like to watch, sir."
+        return "Please tell me what you'd like to watch or listen to, sir."
 
     if player:
-        player.write_log(f"[YouTube] Searching: {query}")
+        player.write_log(f"[YouTube] Playing: {query}")
 
+    print(f"[YouTube] ▶️ Media playback request: {query}")
+
+    try:
+        from core.media_controller import get_media_controller
+        res = get_media_controller().play(query)
+        if res.get("success"):
+            return res.get("message") or f"Playing '{res.get('title', query)}'."
+    except Exception as e:
+        print(f"[YouTube] MediaController play error: {e}")
+
+    # Fallback to direct scraping and tab opening
     print(f"[YouTube] 🔍 Scraping first non-Shorts video for: {query}")
-
     video_url = _scrape_first_video_url(query)
 
     if video_url:
@@ -403,11 +418,65 @@ def _handle_trending(parameters: dict, player, speak) -> str:
 
     return result
 
+def _handle_pause(parameters: dict, player) -> str:
+    from core.firefox_controller import get_firefox_controller
+    res = get_firefox_controller().pause()
+    return res.get("message") or "Paused."
+
+
+def _handle_resume(parameters: dict, player) -> str:
+    from core.firefox_controller import get_firefox_controller
+    res = get_firefox_controller().resume()
+    return res.get("message") or "Resumed."
+
+
+def _handle_next(parameters: dict, player) -> str:
+    from core.firefox_controller import get_firefox_controller
+    res = get_firefox_controller().next_video()
+    return res.get("message") or "Playing next video."
+
+
+def _handle_prev(parameters: dict, player) -> str:
+    from core.firefox_controller import get_firefox_controller
+    res = get_firefox_controller().prev_video()
+    return res.get("message") or "Playing previous video."
+
+
+def _handle_scroll(parameters: dict, player) -> str:
+    direction = parameters.get("direction", "down")
+    from core.firefox_controller import get_firefox_controller
+    res = get_firefox_controller().scroll(direction)
+    return res.get("message") or f"Scrolled {direction}."
+
+
+def _handle_fullscreen(parameters: dict, player) -> str:
+    enable = parameters.get("enable", True)
+    from core.firefox_controller import get_firefox_controller
+    res = get_firefox_controller().fullscreen(enable)
+    return res.get("message") or "Fullscreen toggled."
+
+
+def _handle_mute(parameters: dict, player) -> str:
+    enable = parameters.get("mute", True)
+    from core.firefox_controller import get_firefox_controller
+    res = get_firefox_controller().mute(enable)
+    return res.get("message") or ("Muted." if enable else "Unmuted.")
+
+
 _ACTION_MAP = {
-    "play":      _handle_play,
-    "summarize": _handle_summarize,
-    "get_info":  _handle_get_info,
-    "trending":  _handle_trending,
+    "play":        _handle_play,
+    "pause":       _handle_pause,
+    "resume":      _handle_resume,
+    "next":        _handle_next,
+    "previous":    _handle_prev,
+    "prev":        _handle_prev,
+    "scroll":      _handle_scroll,
+    "fullscreen":  _handle_fullscreen,
+    "mute":        _handle_mute,
+    "unmute":      lambda p, pl: _handle_mute({"mute": False}, pl),
+    "summarize":   _handle_summarize,
+    "get_info":    _handle_get_info,
+    "trending":    _handle_trending,
 }
 
 
@@ -444,17 +513,22 @@ def youtube_video(
 # ── Tool declaration (auto-discovered by core/action_loader.py) ──────────────
 TOOL = {
     "name": "youtube_video",
-    "description": "Controls YouTube. Use for: playing videos, summarizing a video's content, getting video info, or showing trending videos.",
+    "description": (
+        "Controls music and YouTube video playback in Mozilla Firefox. "
+        "Use this whenever the user wants to play a song, music, artist, playlist, or watch a YouTube video "
+        "(e.g. 'Play Arijit Singh', 'play Dil Ibadat', 'play relaxing music', 'play jazz', 'open YouTube video'). "
+        "Also supports summarize, get_info, and trending."
+    ),
     "parameters": {
         "type": "OBJECT",
         "properties": {
             "action": {
                 "type": "STRING",
-                "description": "play | summarize | get_info | trending (default: play)"
+                "description": "play | pause | resume | next | previous | scroll | fullscreen | mute | unmute | summarize | get_info | trending (default: play)"
             },
             "query": {
                 "type": "STRING",
-                "description": "Search query for play action"
+                "description": "Search query or song / artist / video name for play action"
             },
             "save": {
                 "type": "BOOLEAN",

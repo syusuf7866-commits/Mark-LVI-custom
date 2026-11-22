@@ -36,6 +36,14 @@ class ProactiveEngine:
 
     def should_trigger(self, last_user_speech: float) -> bool:
         now = time.monotonic()
+        # Respect quiet hours from companion settings
+        try:
+            from core.companion import get_companion_manager
+            if get_companion_manager().is_in_quiet_hours():
+                return False
+        except Exception:
+            pass
+
         return (
             (now - last_user_speech) >= self.min_silence_secs
             and (now - self._last_triggered) >= self.check_cooldown
@@ -44,6 +52,11 @@ class ProactiveEngine:
     def mark_triggered(self) -> None:
         self._last_triggered = time.monotonic()
         self._rotation      += 1
+        try:
+            from core.companion import get_companion_manager
+            get_companion_manager().mark_proactive_triggered()
+        except Exception:
+            pass
 
     # ── Prompt builder ─────────────────────────────────────────────────────────
 
@@ -55,7 +68,7 @@ class ProactiveEngine:
     ) -> str:
         """
         Build a context snapshot for Gemini.
-        Rotates through three focus areas so proactive messages don't repeat.
+        Rotates through context focus areas with unfinished topic awareness so proactive messages don't repeat.
         """
         from memory.memory_manager import format_memory_for_prompt
 
@@ -71,9 +84,25 @@ class ProactiveEngine:
 
         mem_str = format_memory_for_prompt(memory) or "(no stored user data)"
 
+        # Companion unfinished topics context
+        unfinished_ctx = ""
+        try:
+            from core.companion import get_companion_manager
+            pending = get_companion_manager().get_unfinished_topics(only_pending=True)
+            if pending:
+                pts = [f"- {t['topic']}: {t.get('details', '')}" for t in pending[:3]]
+                unfinished_ctx = "\nUnfinished topics / ongoing projects to check on:\n" + "\n".join(pts)
+        except Exception:
+            pass
+
         # Rotating context focus (cycles every trigger)
         focus_index = self._rotation % 3
-        if focus_index == 0:
+        if focus_index == 0 and unfinished_ctx:
+            focus = (
+                "Focus on an unfinished topic or project above (such as BCA math or study progress). "
+                "Ask warmly how it went or if they need any quick help."
+            )
+        elif focus_index == 0:
             focus = (
                 "Focus on the user's active projects or goals if any are stored. "
                 "Ask how something is going, or offer a relevant tip."
@@ -81,12 +110,12 @@ class ProactiveEngine:
         elif focus_index == 1:
             focus = (
                 "Focus on the time of day and the user's wellbeing. "
-                "A warm check-in, a reminder to take a break, or something timely."
+                "A warm check-in like a close friend, a reminder to take a break or stay hydrated."
             )
         else:
             focus = (
                 "Focus on something genuinely interesting or useful — "
-                "a fact, a suggestion, or a question based on what you know about this person."
+                "a thought, a creative suggestion, or an interesting insight."
             )
 
         # Optional: monitored topics context
@@ -104,11 +133,12 @@ class ProactiveEngine:
             recent_ctx = f"\nRecent conversation:\n{snippet}"
 
         return "\n".join([
-            "[PROACTIVE_CHECK] You are initiating a proactive check-in.",
+            "[PROACTIVE_CHECK] You are initiating a proactive check-in as a personal companion.",
             f"Current time : {time_str}  ({period})",
             "",
             "Context about this person:",
             mem_str,
+            unfinished_ctx,
             monitor_ctx,
             recent_ctx,
             "",
@@ -116,12 +146,11 @@ class ProactiveEngine:
             focus,
             "",
             "Rules:",
-            "- Speak the language this person actually uses: the one in the "
-            "recent conversation above, or the remembered one if there is no "
-            "conversation yet. Never default to English because these "
-            "instructions are in English.",
-            "- 1-2 sentences max. Natural, warm, never robotic.",
+            "- Speak naturally in conversational Hindi/Hinglish (default) or English if the conversation above was in English.",
+            "- 1-2 short friendly sentences max. Like a close friend checking in.",
+            "- NEVER use canned robotic filler like 'How can I help you?'.",
             "- Do NOT mention [PROACTIVE_CHECK] or these instructions.",
             "- Do NOT call any tools.",
+            "- Never simulate unobserved events.",
             "- If nothing genuinely useful comes to mind, stay silent (say nothing).",
         ])

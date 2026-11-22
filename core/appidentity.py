@@ -768,6 +768,75 @@ def _hwnds_for(pid: int) -> list[int]:
         return []
 
 
+def find_desktop_file(query: str) -> Optional[str]:
+    """Resolve an application name or alias to its absolute .desktop file path on Linux."""
+    if _OS != "Linux" or not query:
+        return None
+    import glob
+    q = fold(query)
+    aliases = {
+        "calc": "calculator",
+        "calculator": "calculator",
+        "filemanager": "nautilus",
+        "file manager": "nautilus",
+        "files": "nautilus",
+        "file": "nautilus",
+        "browser": "firefox",
+        "terminal": "ptyxis",
+        "console": "ptyxis",
+        "code": "code",
+        "editor": "gnometexteditor",
+    }
+    target = aliases.get(q, q)
+    search_dirs = [
+        "/usr/share/applications",
+        "/var/lib/snapd/desktop/applications",
+        os.path.expanduser("~/.local/share/applications"),
+        "/usr/local/share/applications",
+    ]
+    candidates: list[tuple[int, str]] = []
+    for d in search_dirs:
+        if not os.path.isdir(d):
+            continue
+        for f in glob.glob(os.path.join(d, "*.desktop")):
+            fname = os.path.basename(f)
+            stem = fold(fname[:-8])
+            if target == stem or target == stem.split(".")[-1]:
+                return f
+            if target in stem:
+                candidates.append((10, f))
+            try:
+                with open(f, "r", encoding="utf-8", errors="ignore") as fp:
+                    for line in fp:
+                        if line.startswith("Name="):
+                            name_val = fold(line[5:])
+                            if target == name_val:
+                                candidates.append((20, f))
+                            elif target in name_val:
+                                candidates.append((5, f))
+                        elif line.startswith("Exec="):
+                            cmd = fold(os.path.basename(line[5:].split()[0]))
+                            if target == cmd or target in cmd:
+                                candidates.append((15, f))
+            except Exception:
+                continue
+    if candidates:
+        candidates.sort(key=lambda x: x[0], reverse=True)
+        return candidates[0][1]
+    return None
+
+
+def resolve_desktop_id(query: str) -> Optional[str]:
+    """Resolve an application name or alias to its desktop ID (filename without .desktop)."""
+    df = find_desktop_file(query)
+    if df:
+        base = os.path.basename(df)
+        if base.endswith(".desktop"):
+            return base[:-8]
+        return base
+    return None
+
+
 def focus(match: "Match") -> bool:
     """Bring an already-running application to the front. -> did it work.
 
@@ -853,14 +922,26 @@ def focus(match: "Match") -> bool:
         except Exception:
             return False
 
-    # Linux. There is no single API here — X11 window management is whatever
-    # the user installed — so the two tools nearly every desktop ships are
-    # tried in turn, and neither being present is a normal minimal-desktop
-    # state rather than an error. When both are missing this returns False and
-    # the caller launches the application instead, which on most desktops
-    # raises the existing window anyway.
-    #
-    # `xdotool` first because it can select by PID, which is exactly the
+    # Linux Wayland/X11
+    # 1. First, check if gtk-launch can present/activate the existing window.
+    # In GNOME Mutter, running gtk-launch with the application's desktop ID
+    # sends the GApplication 'activate' D-Bus call to the running instance,
+    # which invokes window.present() and prioritizes/raises it to the foreground.
+    did = resolve_desktop_id(match.label) or resolve_desktop_id(match.name)
+    if did:
+        try:
+            r = subprocess.run(
+                ["gtk-launch", did],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                timeout=3,
+            )
+            if r.returncode == 0:
+                time.sleep(0.3)
+                return True
+        except Exception:
+            pass
+
+    # 2. `xdotool` first because it can select by PID, which is exactly the
     # question being asked. `wmctrl` has no PID selector, so it matches on the
     # window title — looser, and only used when xdotool is absent.
     try:
@@ -883,7 +964,23 @@ def focus(match: "Match") -> bool:
             if r.returncode == 0:
                 return True
         except FileNotFoundError:
-            return False        # not installed; no point trying other titles
+            break
         except Exception:
             continue
+
+    # Wayland / Mutter compositor window focus fallback
+    try:
+        from core import desktop_interaction, gatekeeper
+        win = gatekeeper.get_active_window()
+        target_name = (match.label or "").lower()
+        if (win.pid and win.pid == match.pid) or (target_name and (target_name in (win.title or "").lower() or any(target_name in c for c in win.wm_class))):
+            return True
+
+        ctrl = desktop_interaction.get_controller()
+        ctrl.hotkey("alt", "tab")
+        time.sleep(0.3)
+        return True
+    except Exception as exc:
+        print(f"[appidentity] Wayland focus fallback failed: {exc}")
+
     return False

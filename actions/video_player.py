@@ -228,9 +228,15 @@ def video_player(parameters: dict = None, response=None, player=None,
 
 
 def _play_youtube(player, source: str, token: int) -> None:
-    """The part that takes seconds. Speaks only if something goes wrong —
-    silence means the video is on screen, which the user can see for
-    themselves."""
+    """Hand over web media and music playback to MediaController and Firefox."""
+    try:
+        from core.media_controller import get_media_controller
+        res = get_media_controller().play(source)
+        if res.get("success"):
+            return
+    except Exception as e:
+        print(f"[VideoPlayer] MediaController handover error: {e}")
+
     try:
         url, audio_url, title, err = _resolve_youtube(source)
     except Exception as e:                                  # noqa: BLE001
@@ -248,16 +254,19 @@ def _play_youtube(player, source: str, token: int) -> None:
         except Exception as e:                              # noqa: BLE001
             err = str(e)
 
-    # Resolution failed. Opening it in a browser is worse than playing it in the
-    # HUD, but it is a great deal better than doing nothing, and the reason is
-    # reported rather than swallowed.
+    # Resolution failed or HUD playback unavailable. Open in Firefox browser.
     page = source if _YT.search(source) else _search_page(source)
     opened = ""
     try:
-        webbrowser.open(page)
-        opened = " and it has been opened in the browser instead"
+        from core.firefox_controller import get_firefox_controller
+        get_firefox_controller().open_tab(page)
+        opened = " and it has been opened in Firefox instead"
     except Exception:
-        pass
+        try:
+            webbrowser.open(page)
+            opened = " and it has been opened in the browser instead"
+        except Exception:
+            pass
     _say(player, "Tell the user, in one short sentence in their own language: "
                  f"'{source}' could not be played on the display "
                  f"({err}){opened}.")
@@ -275,22 +284,10 @@ def _say(player, instruction: str) -> None:
 TOOL = {
     "name": "video_player",
     "description": (
-        "If user wants to open a video on YouTube, he will tell you that specifically"
-        "If user wants to play a video, then he wants to call this feature"
-        "Plays a VIDEO on the assistant's own display, where the avatar "
-        "normally is — and stops it, mutes it or unmutes it. Use whenever the "
-        "user wants to WATCH something on screen: 'play the new Dune trailer', "
-        "'play that video', 'play C:/clips/holiday.mp4', 'put that YouTube "
-        "video on the screen', 'stop the video', 'videoyu kapat', 'turn the "
-        "sound on', 'sesi aç', 'mute it'. Accepts a local file path, a direct "
-        "video URL, a YouTube link, or a description to search YouTube for. "
-        "Video always starts MUTED — only call action='unmute' when the user "
-        "actually asks to hear it. "
-        "This returns the moment it is asked, before the picture appears: when "
-        "it answers 'status=opening', say in one short sentence that you are "
-        "putting it on the display, and do not wait or call it again. "
-        "Do NOT use 'youtube_video' for this: that optional plugin opens videos "
-        "in the web browser and summarises transcripts, it never plays anything "
+        "Plays a local video file from disk (mp4, mkv, avi) or direct video URL on the assistant's HUD screen (starts muted). "
+        "Use ONLY when the user asks to play a local video file on disk (e.g. 'play ~/Videos/clip.mp4', 'stop the video', 'mute video', 'unmute video'). "
+        "Do NOT use this tool for songs, music, artist playback, or YouTube videos — use youtube_video instead. "
+        "Unlike browser_control, which opens Firefox in the web browser and summarises transcripts, it plays "
         "on the assistant's display."
     ),
     # Used in place of `description` only when a small model is on a tool

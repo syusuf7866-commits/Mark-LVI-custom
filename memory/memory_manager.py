@@ -240,10 +240,26 @@ def format_memory_for_prompt(memory: dict | None) -> str:
         if val:
             core_lines.append(f"{_pretty(key).title()}: {val}")
 
+    # 1.5 Explicit Memories — things the user explicitly told you to remember (Always, in full!)
+    explicit_mems = memory.get("explicit_memories", {}) or {}
+    if explicit_mems:
+        core_lines.append("")
+        core_lines.append("[EXPLICIT USER MEMORIES — THINGS USER ASKED YOU TO REMEMBER]")
+        core_lines.append("The user explicitly told you to remember these facts. Always remember and honor them across restarts:")
+        for k, item in explicit_mems.items():
+            if isinstance(item, dict):
+                fact_val = item.get("fact") or item.get("value") or ""
+            else:
+                fact_val = str(item or "").strip()
+            if fact_val:
+                core_lines.append(f"  • {_pretty(k).title()}: {fact_val}")
+
     # 2. Everything else, most recently updated first
     rest: list[tuple[str, str, str, str]] = []   # (updated, cat, key, value)
     for cat in _CATEGORY_LABELS:
         for key, entry in (memory.get(cat, {}) or {}).items():
+            if key in explicit_mems or any(key.startswith(p) for p in ("learned_skill_", "antigravity_", "self_learning_")):
+                continue
             val = _entry_value(entry)
             if not val:
                 continue

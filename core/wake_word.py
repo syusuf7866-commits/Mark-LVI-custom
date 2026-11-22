@@ -135,8 +135,16 @@ class WakeWordDetector:
         if self._running:
             return True
         try:
+            import openwakeword
             from openwakeword.model import Model
-            self._model = Model(wakeword_models=[WAKE_MODEL], inference_framework="onnx")
+            models_dir = Path(openwakeword.__file__).resolve().parent / "resources" / "models"
+            m_path = models_dir / f"{WAKE_MODEL}_v0.1.onnx"
+            if not m_path.exists():
+                m_path = models_dir / f"{WAKE_MODEL}.onnx"
+            if m_path.exists():
+                self._model = Model(wakeword_model_paths=[str(m_path)])
+            else:
+                self._model = Model()
         except Exception as e:
             self._logger(f"Wake word: could not load model — {e}")
             self._notify("Wake word unavailable — use the WAKE NOW button.")

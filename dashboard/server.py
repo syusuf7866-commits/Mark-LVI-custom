@@ -478,26 +478,16 @@ def _ensure_network_access(*ports: int) -> None:
             if py in listed.stdout:
                 return  # already allowed
 
-            print("[Dashboard] One-time network setup — enter your password in the macOS dialog.")
-            subprocess.run(
-                ["osascript", "-e",
-                 f'do shell script "{fw_ctl} --add {py} && {fw_ctl} --unblockapp {py}"'
-                 f' with administrator privileges'],
-                timeout=60,
-            )
+            # Privileged setup disabled by Mark-LVI Security Policy
+            print(f"[Dashboard] Firewall active. If needed, allow port manually: sudo {fw_ctl} --add {py}")
+            return
         except Exception:
             pass  # macOS firewall is off by default — silent failure is fine
         return
 
     # ── Linux ─────────────────────────────────────────────────────────────────
     def _privileged(cmd: list[str]) -> bool:
-        for prefix in (["pkexec"], ["sudo", "-n"]):
-            try:
-                r = subprocess.run(prefix + cmd, capture_output=True, timeout=30)
-                if r.returncode == 0:
-                    return True
-            except Exception:
-                pass
+        # Permanently disabled by Mark-LVI Security Policy: No pkexec or sudo execution.
         return False
 
     try:  # ufw
@@ -1026,6 +1016,14 @@ class DashboardServer:
             else:
                 text = (body.get("text") or "").strip()
             if text:
+                try:
+                    from core.gatekeeper import DESTRUCTIVE_COMMAND_PATTERNS, log_security_event
+                    for pattern in DESTRUCTIVE_COMMAND_PATTERNS:
+                        if pattern.search(text):
+                            log_security_event("DASHBOARD_API_BLOCK", "command", {"text": text}, "BLOCK", "Destructive command rejected at dashboard API")
+                            return JSONResponse({"error": "Command blocked by security policy"}, status_code=403)
+                except Exception:
+                    pass
                 await self._command_queue.put(text)
                 if self._wake_callback:
                     self._wake_callback()

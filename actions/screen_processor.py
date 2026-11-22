@@ -90,17 +90,19 @@ def _compress(img_bytes: bytes, source_format: str = "PNG") -> tuple[bytes, str]
 
 
 def _capture_screen() -> tuple[bytes, str]:
-
-    if not _MSS:
-        raise RuntimeError("mss is not installed. Run: pip install mss")
-
-    with mss.mss() as sct:
-        monitors = sct.monitors          # [0] = all combined, [1..n] = real screens
-        target   = monitors[1] if len(monitors) > 1 else monitors[0]
-        shot     = sct.grab(target)
-        png      = mss.tools.to_png(shot.rgb, shot.size)
-
-    return _compress(png, "PNG")
+    try:
+        from core import screen_capture
+        return screen_capture.capture_screen_bytes(target="desktop", format="JPEG", quality=_JPEG_Q)
+    except Exception as exc:
+        print(f"[Vision] Universal capture error ({exc}), attempting MSS fallback...", file=sys.stderr)
+        if not _MSS:
+            raise RuntimeError(f"Screen capture failed: {exc}")
+        with mss.mss() as sct:
+            monitors = sct.monitors          # [0] = all combined, [1..n] = real screens
+            target   = monitors[1] if len(monitors) > 1 else monitors[0]
+            shot     = sct.grab(target)
+            png      = mss.tools.to_png(shot.rgb, shot.size)
+        return _compress(png, "PNG")
 
 
 def _cv2_backend() -> int:

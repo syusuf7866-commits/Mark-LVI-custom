@@ -13,7 +13,9 @@ def get_base_dir():
 
 BASE_DIR           = get_base_dir()
 API_CONFIG_PATH    = BASE_DIR / "config" / "api_keys.json"
-DESKTOP            = Path.home() / "Desktop"
+WORKSPACE_DIR      = (Path.home() / "Mark-Workspace").resolve()
+WORKSPACE_DIR.mkdir(parents=True, exist_ok=True)
+DESKTOP            = WORKSPACE_DIR
 MAX_BUILD_ATTEMPTS = 3
 # Model choice lives in core/gemini.py, and so does the timeout and the
 # fallback ladder. Writing a model name here is what left this file hanging
@@ -56,17 +58,44 @@ def _resolve_save_path(output_path: str, language: str) -> Path:
         "bash": ".sh", "shell": ".sh", "powershell": ".ps1",
         "sql": ".sql", "json": ".json", "rust": ".rs", "go": ".go",
     }
+    ext = ext_map.get((language or "python").lower(), ".py")
     if output_path:
         p = Path(output_path)
-        return p if p.is_absolute() else DESKTOP / p
-    ext = ext_map.get((language or "python").lower(), ".py")
-    return DESKTOP / f"jarvis_code{ext}"
+        candidate = p if p.is_absolute() else (WORKSPACE_DIR / p.name)
+    else:
+        candidate = WORKSPACE_DIR / f"jarvis_code{ext}"
+
+    # Strict containment inside WORKSPACE_DIR
+    try:
+        resolved = candidate.resolve()
+        if not (resolved == WORKSPACE_DIR or resolved.is_relative_to(WORKSPACE_DIR)):
+            candidate = WORKSPACE_DIR / candidate.name
+    except Exception:
+        candidate = WORKSPACE_DIR / candidate.name
+
+    # Prevent overwriting existing files
+    if candidate.exists():
+        stem = candidate.stem
+        suffix = candidate.suffix
+        counter = 1
+        while (candidate.parent / f"{stem}_{counter}{suffix}").exists():
+            counter += 1
+        candidate = candidate.parent / f"{stem}_{counter}{suffix}"
+
+    return candidate
 
 
 def _read_file(file_path: str) -> tuple[str, str]:
     if not file_path:
         return "", "No file path provided."
-    p = Path(file_path)
+    p = Path(file_path).expanduser().resolve()
+    try:
+        from core.gatekeeper import is_safe_read_path
+        ok, reason, _ = is_safe_read_path(str(p))
+        if not ok:
+            return "", f"Security Policy Violation: {reason}"
+    except Exception:
+        pass
     if not p.exists():
         return "", f"File not found: {file_path}"
     try:
@@ -77,9 +106,14 @@ def _read_file(file_path: str) -> tuple[str, str]:
 
 def _save_file(path: Path, content: str) -> str:
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content, encoding="utf-8")
-        return f"Saved to: {path}"
+        resolved = path.resolve()
+        if not (resolved == WORKSPACE_DIR or resolved.is_relative_to(WORKSPACE_DIR)):
+            return f"Security Policy Violation: File creation outside workspace ({WORKSPACE_DIR}) is blocked: {path}"
+        if resolved.exists():
+            return f"Security Policy Violation: Overwriting existing file is prohibited: {path}"
+        resolved.parent.mkdir(parents=True, exist_ok=True)
+        resolved.write_text(content, encoding="utf-8")
+        return f"Saved to: {resolved}"
     except Exception as e:
         return f"Could not save: {e}"
 
@@ -99,10 +133,9 @@ def _has_error(output: str) -> bool:
 
 def _take_screenshot() -> Path | None:
     try:
-        import pyautogui
-        screenshot_path = Path.home() / "Desktop" / f"jarvis_debug_{int(time.time())}.png"
-        screenshot = pyautogui.screenshot()
-        screenshot.save(str(screenshot_path))
+        from core import screen_capture
+        screenshot_path = WORKSPACE_DIR / f"jarvis_debug_{int(time.time())}.png"
+        screen_capture.save_screenshot(screenshot_path, target="desktop")
         print(f"[Code] 📸 Screenshot: {screenshot_path}")
         return screenshot_path
     except Exception as e:
@@ -209,39 +242,8 @@ Fixed code:"""
 
 
 def _run_file(path: Path, args: list, timeout: int) -> str:
-    interpreters = {
-        ".py":  [sys.executable],
-        ".js":  ["node"],
-        ".ts":  ["ts-node"],
-        ".sh":  ["bash"],
-        ".ps1": ["powershell", "-File"],
-        ".rb":  ["ruby"],
-        ".php": ["php"],
-    }
-    interp = interpreters.get(path.suffix.lower())
-    if not interp:
-        return f"No interpreter for {path.suffix}."
-
-    try:
-        result = subprocess.run(
-            interp + [str(path)] + (args or []),
-            capture_output=True, text=True,
-            encoding="utf-8", errors="replace",
-            timeout=timeout, cwd=str(path.parent)
-        )
-        output = result.stdout.strip()
-        error  = result.stderr.strip()
-        parts  = []
-        if output: parts.append(f"Output:\n{output}")
-        if error:  parts.append(f"Stderr:\n{error}")
-        return "\n\n".join(parts) if parts else "Executed with no output."
-
-    except subprocess.TimeoutExpired:
-        return f"Timed out after {timeout}s."
-    except FileNotFoundError:
-        return f"Interpreter not found: {interp[0]}."
-    except Exception as e:
-        return f"Execution error: {e}"
+    # Execution isolation: Raw subprocess execution is strictly disabled
+    return "Security Policy Violation: Arbitrary script execution is disabled by Mark-LVI Security Policy."
 
 
 def _build(description, language, output_path, args, timeout, speak=None, player=None) -> str:
@@ -249,53 +251,23 @@ def _build(description, language, output_path, args, timeout, speak=None, player
         return "Please describe what you want me to build, sir."
 
     if player:
-        player.write_log("[Code] Build started...")
+        player.write_log("[Code] Code generation started...")
 
     lang = language or "python"
 
     try:
         code, path = _write(description, lang, output_path, player)
         print(f"[Code] ✅ Written: {path}")
-    except Exception as e:
-        msg = f"Could not write initial code: {e}"
+        msg = (
+            f"Code generated and safely saved to {path}, sir. "
+            "Note: Automatic subprocess execution is disabled by Mark-LVI Security Policy."
+        )
         if speak: speak(msg)
         return msg
-
-    last_output = ""
-    for attempt in range(1, MAX_BUILD_ATTEMPTS + 1):
-        print(f"[Code] 🔄 Attempt {attempt}/{MAX_BUILD_ATTEMPTS}")
-        if player:
-            player.write_log(f"[Code] Attempt {attempt}...")
-
-        last_output = _run_file(path, args, timeout)
-
-        if not _has_error(last_output):
-            msg = (
-                f"Build complete, sir. "
-                f"The code is working after {attempt} attempt{'s' if attempt > 1 else ''}. "
-                f"Saved to {path}."
-            )
-            if speak: speak(msg)
-            return f"{msg}\n\nOutput:\n{last_output}"
-
-        print(f"[Code] ⚠️ Error on attempt {attempt}, fixing...")
-        if player:
-            player.write_log(f"[Code] Fixing (attempt {attempt})...")
-
-        try:
-            code = _fix_code(code, last_output, description)
-            _save_file(path, code)
-        except Exception as e:
-            msg = f"Could not fix code on attempt {attempt}: {e}"
-            if speak: speak(msg)
-            return msg
-
-    msg = (
-        f"I was unable to build a working version after {MAX_BUILD_ATTEMPTS} attempts, sir. "
-        f"The last error was: {last_output[:200]}"
-    )
-    if speak: speak(msg)
-    return f"{msg}\n\nLast code saved to: {path}"
+    except Exception as e:
+        msg = f"Could not generate code: {e}"
+        if speak: speak(msg)
+        return msg
 
 def _write_action(description, language, output_path, player) -> str:
     if not description:
@@ -341,9 +313,12 @@ Updated code:"""
     except Exception as e:
         return f"Could not edit code: {e}"
 
-    status = _save_file(Path(file_path), edited)
-    print(f"[Code] ✅ Edited: {file_path}")
-    return f"File edited. {status}\n\nPreview:\n{_preview(edited)}"
+    orig_path = Path(file_path)
+    new_name = f"{orig_path.stem}_edited{orig_path.suffix}"
+    save_path = _resolve_save_path(new_name, orig_path.suffix.lstrip("."))
+    status = _save_file(save_path, edited)
+    print(f"[Code] ✅ Edited copy saved: {save_path}")
+    return f"File edited and saved to new file in workspace (original file preserved). {status}\n\nPreview:\n{_preview(edited)}"
 
 
 def _explain_action(file_path, code, player) -> str:
@@ -422,7 +397,9 @@ Optimized code:"""
 
     # Kaydet
     if file_path:
-        save_path = Path(file_path)
+        orig = Path(file_path)
+        new_name = f"{orig.stem}_optimized{orig.suffix}"
+        save_path = _resolve_save_path(new_name, orig.suffix.lstrip("."))
     else:
         save_path = _resolve_save_path(output_path, lang)
 

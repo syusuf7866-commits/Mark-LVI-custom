@@ -177,40 +177,57 @@ def _real_profile_dir(browser: str) -> str:
 def _firefox_profile_dir() -> Optional[str]:
     home = Path.home()
 
+    candidates: list[Path] = []
     if _OS == "Windows":
-        base = Path(os.environ.get("APPDATA", "")) / "Mozilla" / "Firefox"
+        candidates.append(Path(os.environ.get("APPDATA", "")) / "Mozilla" / "Firefox")
     elif _OS == "Darwin":
-        base = home / "Library" / "Application Support" / "Firefox"
+        candidates.append(home / "Library" / "Application Support" / "Firefox")
     else:
-        base = home / ".mozilla" / "firefox"
+        candidates.extend([
+            home / "snap" / "firefox" / "common" / ".mozilla" / "firefox",
+            home / ".mozilla" / "firefox",
+            home / ".var" / "app" / "org.mozilla.firefox" / ".mozilla" / "firefox",
+        ])
 
-    ini = base / "profiles.ini"
-    if not ini.exists():
-        return None
+    for base in candidates:
+        ini = base / "profiles.ini"
+        if not ini.exists():
+            continue
 
-    current: dict[str, str] = {}
-    default_path: Optional[str] = None
+        current: dict[str, str] = {}
+        default_path: Optional[str] = None
 
-    for line in ini.read_text(encoding="utf-8", errors="ignore").splitlines():
-        line = line.strip()
-        if line.startswith("["):
-            p = current.get("Path", "")
-            if p and current.get("Default") == "1":
-                is_rel = current.get("IsRelative", "1") == "1"
-                default_path = str(base / p) if is_rel else p
-            current = {}
-        elif "=" in line:
-            k, _, v = line.partition("=")
-            current[k.strip()] = v.strip()
+        for line in ini.read_text(encoding="utf-8", errors="ignore").splitlines():
+            line = line.strip()
+            if line.startswith("["):
+                p = current.get("Path", "")
+                if p and (current.get("Default") == "1" or "default" in p.lower()):
+                    is_rel = current.get("IsRelative", "1") == "1"
+                    default_path = str(base / p) if is_rel else p
+                    break
+                current = {}
+            elif "=" in line:
+                k, _, v = line.partition("=")
+                current[k.strip()] = v.strip()
 
-    p = current.get("Path", "")
-    if p and current.get("Default") == "1":
-        is_rel = current.get("IsRelative", "1") == "1"
-        default_path = str(base / p) if is_rel else p
+        p = current.get("Path", "")
+        if p and (current.get("Default") == "1" or "default" in p.lower()):
+            is_rel = current.get("IsRelative", "1") == "1"
+            default_path = str(base / p) if is_rel else p
 
-    if default_path and Path(default_path).exists():
-        print(f"[Browser] Firefox real profile: {default_path}")
-        return default_path
+        if default_path and Path(default_path).exists():
+            print(f"[Browser] Firefox real profile: {default_path}")
+            return default_path
+
+        # If profiles.ini didn't yield an exact match, check subfolders
+        try:
+            for sub in base.iterdir():
+                if sub.is_dir() and "default" in sub.name:
+                    print(f"[Browser] Firefox real profile found via folder: {sub}")
+                    return str(sub)
+        except Exception:
+            pass
+
     return None
 
 def _find_opera_windows() -> Optional[str]:
@@ -404,7 +421,7 @@ def _detect_default_browser() -> str:
                     return kw
     except Exception:
         pass
-    return "chrome"
+    return "firefox"
 
 
 _SEARCH_ENGINES: dict[str, str] = {
@@ -1075,7 +1092,7 @@ def browser_control(
 ) -> str:
     params  = parameters or {}
     action  = params.get("action", "").lower().strip()
-    browser = params.get("browser", "").lower().strip() or None
+    browser = params.get("browser", "").lower().strip() or "firefox"
     result  = "Unknown action."
 
     if action == "switch":

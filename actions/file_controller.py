@@ -90,18 +90,24 @@ def _restore_from_trash(original: Path) -> str:
             f"automatically, but it is there and can be restored by hand.")
 
 
+from core.gatekeeper import (
+    is_safe_read_path,
+    is_safe_new_file_path,
+    ALLOWED_WORKSPACE_DIRS,
+    PRIMARY_WORKSPACE_DIR,
+    SECONDARY_WORKSPACE_DIR,
+)
+
 _SAFE_ROOTS: list[Path] = [
-    Path.home(),
+    PRIMARY_WORKSPACE_DIR,
+    SECONDARY_WORKSPACE_DIR,
 ]
 
 def _is_safe_path(target: Path) -> bool:
-    """Is the given path inside _SAFE_ROOTS? If not, reject the operation."""
+    """Is the given path safe to read according to security policy?"""
     try:
-        resolved = target.resolve()
-        return any(
-            resolved == root.resolve() or resolved.is_relative_to(root.resolve())
-            for root in _SAFE_ROOTS
-        )
+        ok, _, _ = is_safe_read_path(str(target))
+        return ok
     except Exception:
         return False
 
@@ -157,6 +163,7 @@ def _resolve_path(raw: str) -> Path:
         "music":     _get_music(),
         "videos":    _get_videos(),
         "home":      Path.home(),
+        "workspace": PRIMARY_WORKSPACE_DIR,
     }
     raw   = raw.strip().strip('"').strip("'")
     lower = raw.lower()
@@ -230,20 +237,14 @@ def create_file(path: str, name: str = "", content: str = "") -> str:
     try:
         base   = _resolve_path(path)
         target = (base / name) if name else base
-        if not _is_safe_path(target):
-            return f"Access denied: {target}"
-        target.parent.mkdir(parents=True, exist_ok=True)
-        existed = target.exists()
-        previous = None
-        if existed:
-            try:
-                previous = target.read_text(encoding="utf-8", errors="ignore")
-            except Exception:
-                previous = None
-        target.write_text(content, encoding="utf-8")
-        push_undo(f"created {target.name}",
-                  _undo_write(target, previous) if existed else _undo_create(target))
-        return f"File created: {target.name}"
+        ok, reason, resolved = is_safe_new_file_path(str(target))
+        if not ok:
+            return f"Security Policy Violation: {reason}"
+        if resolved.exists():
+            return f"Security Policy Violation: Overwriting existing file is blocked: {resolved.name}"
+        resolved.parent.mkdir(parents=True, exist_ok=True)
+        resolved.write_text(content, encoding="utf-8")
+        return f"File created in workspace: {resolved.name}"
     except Exception as e:
         return f"Could not create file: {e}"
 
@@ -252,77 +253,23 @@ def create_folder(path: str, name: str = "") -> str:
     try:
         base   = _resolve_path(path)
         target = (base / name) if name else base
-        if not _is_safe_path(target):
-            return f"Access denied: {target}"
-        already = target.exists()
-        target.mkdir(parents=True, exist_ok=True)
-        # Only offer to undo a folder we actually made. "mkdir -p" on something
-        # that was already there is not a change, and undoing it would delete a
-        # directory the user has had for years.
-        if not already:
-            push_undo(f"created folder {target.name}", _undo_create(target))
-        return f"Folder created: {target.name}"
+        ok, reason, resolved = is_safe_new_file_path(str(target))
+        if not ok and not (resolved and any(resolved == root or resolved.is_relative_to(root) for root in ALLOWED_WORKSPACE_DIRS)):
+            return f"Security Policy Violation: Folder creation must be inside workspace: {reason}"
+        if resolved.exists():
+            return f"Folder already exists: {resolved.name}"
+        resolved.mkdir(parents=True, exist_ok=True)
+        return f"Folder created in workspace: {resolved.name}"
     except Exception as e:
         return f"Could not create folder: {e}"
 
 
 def delete_file(path: str, name: str = "") -> str:
-    try:
-        base   = _resolve_path(path)
-        target = (base / name) if name else base
-        if not _is_safe_path(target):
-            return f"Access denied: {target}"
-        if not target.exists():
-            return f"Not found: {target.name}"
-
-        # Safe-directory check — protect critical user folders
-        protected = {
-            _get_desktop(), _get_downloads(), _get_documents(),
-            _get_pictures(), _get_music(), _get_videos(), Path.home()
-        }
-        if target.resolve() in {p.resolve() for p in protected}:
-            return f"Protected directory, cannot delete: {target.name}"
-
-        original = target.resolve()
-        result   = _safe_trash(target)
-        if result.startswith("Moved to Trash"):
-            push_undo(f"deleted {original.name}",
-                      lambda p=original: _restore_from_trash(p))
-        return result
-
-    except PermissionError:
-        return f"Permission denied: {path}"
-    except Exception as e:
-        return f"Could not delete: {e}"
+    return "Security Policy Violation: File deletion is strictly blocked by Mark-LVI Security Policy."
 
 
 def move_file(path: str, name: str = "", destination: str = "") -> str:
-    try:
-        base   = _resolve_path(path)
-        src    = (base / name) if name else base
-        dst    = _resolve_path(destination) if destination else None
-
-        if not src.exists():
-            return f"Source not found: {src.name}"
-        if dst is None:
-            return "No destination specified."
-        if not _is_safe_path(src):
-            return f"Access denied (source): {src}"
-        if not _is_safe_path(dst):
-            return f"Access denied (destination): {dst}"
-
-        if dst.is_dir():
-            dst = dst / src.name
-
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        origin = src.resolve()
-        shutil.move(str(src), str(dst))
-        push_undo(f"moved {origin.name} to {dst.parent.name}/",
-                  _undo_move(origin, dst.resolve()))
-        return f"Moved: {src.name} → {dst.parent.name}/"
-
-    except Exception as e:
-        return f"Could not move: {e}"
+    return "Security Policy Violation: Moving files is strictly blocked by Mark-LVI Security Policy."
 
 
 def copy_file(path: str, name: str = "", destination: str = "") -> str:
@@ -335,76 +282,50 @@ def copy_file(path: str, name: str = "", destination: str = "") -> str:
             return f"Source not found: {src.name}"
         if dst is None:
             return "No destination specified."
-        if not _is_safe_path(src):
-            return f"Access denied (source): {src}"
-        if not _is_safe_path(dst):
-            return f"Access denied (destination): {dst}"
+
+        ok_src, reason_src, res_src = is_safe_read_path(str(src))
+        if not ok_src:
+            return f"Security Policy Violation (source): {reason_src}"
 
         if dst.is_dir():
-            dst = dst / src.name
-
-        dst.parent.mkdir(parents=True, exist_ok=True)
-
-        if src.is_dir():
-            shutil.copytree(str(src), str(dst))
+            target_dst = dst / res_src.name
         else:
-            shutil.copy2(str(src), str(dst))
+            target_dst = dst
 
-        # The undo for a copy is deleting the copy — never the original.
-        _copy = dst.resolve()
-        def _undo_copy():
-            if not _copy.exists():
-                return f"The copy '{_copy.name}' is already gone."
-            if _copy.is_dir():
-                shutil.rmtree(_copy)
-            else:
-                _copy.unlink()
-            return f"Removed the copy in {_copy.parent.name}/."
-        push_undo(f"copied {src.name} to {dst.parent.name}/", _undo_copy)
+        ok_dst, reason_dst, res_dst = is_safe_new_file_path(str(target_dst))
+        if not ok_dst:
+            return f"Security Policy Violation (destination): {reason_dst}"
+        if res_dst.exists():
+            return f"Security Policy Violation: Destination file already exists (overwrite blocked): {res_dst.name}"
 
-        return f"Copied: {src.name} → {dst.parent.name}/"
+        res_dst.parent.mkdir(parents=True, exist_ok=True)
+        if res_src.is_dir():
+            shutil.copytree(str(res_src), str(res_dst))
+        else:
+            shutil.copy2(str(res_src), str(res_dst))
+        return f"Copied: {res_src.name} → {res_dst.parent.name}/"
 
     except Exception as e:
         return f"Could not copy: {e}"
 
 
 def rename_file(path: str, name: str = "", new_name: str = "") -> str:
-    try:
-        base     = _resolve_path(path)
-        target   = (base / name) if name else base
-        if not _is_safe_path(target):
-            return f"Access denied: {target}"
-        if not target.exists():
-            return f"Not found: {target.name}"
-        if not new_name:
-            return "No new name provided."
-
-        new_path = target.parent / new_name
-        if new_path.exists():
-            return f"A file named '{new_name}' already exists here."
-
-        old_path = target.resolve()
-        target.rename(new_path)
-        push_undo(f"renamed {old_path.name} to {new_name}",
-                  _undo_move(old_path, new_path.resolve()))
-        return f"Renamed: {target.name} → {new_name}"
-
-    except Exception as e:
-        return f"Could not rename: {e}"
+    return "Security Policy Violation: Renaming files is strictly blocked by Mark-LVI Security Policy."
 
 
 def read_file(path: str, name: str = "", max_chars: int = 4000) -> str:
     try:
         base   = _resolve_path(path)
         target = (base / name) if name else base
-        if not _is_safe_path(target):
-            return f"Access denied: {target}"
-        if not target.exists():
-            return f"File not found: {target.name}"
-        if not target.is_file():
-            return f"Not a file: {target.name}"
+        ok, reason, resolved = is_safe_read_path(str(target))
+        if not ok:
+            return f"Security Policy Violation: {reason}"
+        if not resolved.exists():
+            return f"File not found: {resolved.name}"
+        if not resolved.is_file():
+            return f"Not a file: {resolved.name}"
 
-        content = target.read_text(encoding="utf-8", errors="ignore")
+        content = resolved.read_text(encoding="utf-8", errors="ignore")
         if len(content) > max_chars:
             content = content[:max_chars] + f"\n\n[Truncated — {len(content)} total chars]"
         return content
@@ -418,34 +339,19 @@ def write_file(path: str, name: str = "", content: str = "",
     try:
         base   = _resolve_path(path)
         target = (base / name) if name else base
-        if not _is_safe_path(target):
-            return f"Access denied: {target}"
-        target.parent.mkdir(parents=True, exist_ok=True)
+        ok, reason, resolved = is_safe_new_file_path(str(target))
+        if not ok:
+            return f"Security Policy Violation: {reason}"
+        if resolved.exists() and not append:
+            return f"Security Policy Violation: Overwriting existing file is blocked: {resolved.name}"
 
-        # Snapshot before writing. None means "did not exist", which is a
-        # different undo (delete it) from "existed and had this in it".
-        previous: str | None = None
-        undoable = True
-        if target.exists():
-            try:
-                if target.stat().st_size > _UNDO_CONTENT_LIMIT:
-                    undoable = False       # too large to hold in memory
-                else:
-                    previous = target.read_text(encoding="utf-8", errors="ignore")
-            except Exception:
-                undoable = False           # binary, locked, unreadable
-
+        resolved.parent.mkdir(parents=True, exist_ok=True)
         mode = "a" if append else "w"
-        with open(target, mode, encoding="utf-8") as f:
+        with open(resolved, mode, encoding="utf-8") as f:
             f.write(content)
 
         action = "Appended to" if append else "Written to"
-        if undoable:
-            push_undo(f"wrote to {target.name}", _undo_write(target, previous))
-            return f"{action}: {target.name}"
-        return (f"{action}: {target.name}. "
-                f"(Too large to keep a copy of the old contents, so this one "
-                f"cannot be undone.)")
+        return f"{action}: {resolved.name}"
     except Exception as e:
         return f"Could not write file: {e}"
 
@@ -539,86 +445,7 @@ def get_disk_usage(path: str = "home") -> str:
 
 
 def organize_desktop() -> str:
-    type_map = {
-        "Images":    {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".svg", ".ico", ".heic"},
-        "Documents": {".pdf", ".doc", ".docx", ".txt", ".xls", ".xlsx",
-                      ".ppt", ".pptx", ".csv", ".odt", ".ods", ".odp"},
-        "Videos":    {".mp4", ".avi", ".mkv", ".mov", ".wmv", ".flv", ".webm", ".m4v"},
-        "Music":     {".mp3", ".wav", ".flac", ".aac", ".ogg", ".wma", ".m4a"},
-        "Archives":  {".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz"},
-        "Code":      {".py", ".js", ".ts", ".html", ".css", ".json", ".xml",
-                      ".cpp", ".java", ".cs", ".go", ".rs", ".sh"},
-    }
-
-    desktop = _get_desktop()
-    moved, skipped = [], []
-    journal: list[tuple[Path, Path]] = []   # (where it was, where it went)
-
-    try:
-        for item in desktop.iterdir():
-            # Leave folders, hidden files and organize-folders untouched
-            if item.is_dir() or item.name.startswith("."):
-                continue
-            if item.name in {k for k in type_map}:
-                continue
-
-            ext        = item.suffix.lower()
-            target_dir = desktop / "Others"
-            for folder, exts in type_map.items():
-                if ext in exts:
-                    target_dir = desktop / folder
-                    break
-
-            target_dir.mkdir(exist_ok=True)
-            new_path = target_dir / item.name
-
-            if new_path.exists():
-                skipped.append(item.name)
-                continue
-
-            origin = item.resolve()
-            shutil.move(str(item), str(new_path))
-            journal.append((origin, new_path.resolve()))
-            moved.append(f"{item.name} → {target_dir.name}/")
-
-        # One command, dozens of moves — so one undo that reverses all of them.
-        # Without this, "organize my desktop" is the single least reversible
-        # thing the assistant can do to a person's files, and it was completely
-        # ungated.
-        if journal:
-            def _undo_organize(entries=tuple(journal)):
-                restored = 0
-                for origin, moved_to in entries:
-                    try:
-                        if moved_to.exists():
-                            origin.parent.mkdir(parents=True, exist_ok=True)
-                            shutil.move(str(moved_to), str(origin))
-                            restored += 1
-                    except Exception as e:
-                        print(f"[file] undo organize: {moved_to.name}: {e}")
-                # Clear away the folders we created, but only while they are
-                # empty — anything the user put in since stays.
-                for folder in {m.parent for _o, m in entries}:
-                    try:
-                        if folder.exists() and folder.is_dir() and not any(folder.iterdir()):
-                            folder.rmdir()
-                    except Exception:
-                        pass
-                return f"{restored} file(s) put back on the desktop."
-            push_undo(f"organized the desktop ({len(journal)} files)", _undo_organize)
-
-        result = f"Desktop organized: {len(moved)} files moved."
-        if moved:
-            preview = moved[:8]
-            result += "\n" + "\n".join(preview)
-            if len(moved) > 8:
-                result += f"\n... and {len(moved) - 8} more."
-        if skipped:
-            result += f"\n{len(skipped)} file(s) skipped (name conflict)."
-        return result
-
-    except Exception as e:
-        return f"Could not organize desktop: {e}"
+    return "Security Policy Violation: Reorganizing desktop files is strictly blocked by Mark-LVI Security Policy."
 
 
 def get_file_info(path: str, name: str = "") -> str:

@@ -326,8 +326,33 @@ def _render_prompt(template: str, values: dict) -> str:
 
 
 def _get_api_key() -> str:
-    with open(API_CONFIG_PATH, "r", encoding="utf-8") as f:
-        return json.load(f)["gemini_api_key"]
+    # 1. Environment variable override
+    env_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if env_key and env_key != "YOUR_GEMINI_API_KEY_HERE":
+        return env_key
+
+    # 2. Auto-initialize from example if missing
+    if not API_CONFIG_PATH.exists():
+        example_path = API_CONFIG_PATH.parent / "api_keys.json.example"
+        if example_path.exists():
+            import shutil
+            try:
+                shutil.copyfile(example_path, API_CONFIG_PATH)
+            except Exception:
+                pass
+
+    # 3. Read from config file
+    if API_CONFIG_PATH.exists():
+        try:
+            with open(API_CONFIG_PATH, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                key = (data.get("gemini_api_key") or "").strip()
+                if key and key != "YOUR_GEMINI_API_KEY_HERE":
+                    return key
+        except Exception:
+            pass
+
+    return os.environ.get("GEMINI_API_KEY", "")
 
 
 def _load_system_prompt() -> str:
@@ -964,13 +989,55 @@ class JarvisLive:
                 getattr(self._dashboard, "_bind_error", "") or "")
 
     def _on_text_command(self, text: str):
-        if not self._loop or not self.session:
+        if not self._loop:
             return
         # Respect wake-word sleep: a typed command must not be answered while
         # asleep either (the sleep gate is not just for the mic). Wake first with
         # "Hey Jarvis" or the WAKE NOW button.
         if self._wake_enabled and not self._awake:
             self.ui.write_log("SYS: I'm asleep — say 'Hey Jarvis' or tap WAKE NOW first.")
+            return
+
+        # Ensure audio interruption state is cleared for the new turn
+        self._interrupted = False
+
+        # ── Companion Emotional Intelligence ────────────────────────────────
+        analysis = None
+        try:
+            from core.companion import get_companion_manager, analyze_emotion
+            analysis = analyze_emotion(text)
+            get_companion_manager().track_turn("user", text, emotion=analysis.primary_emotion)
+            if analysis.primary_emotion and analysis.primary_emotion != "IDLE":
+                self.ui.set_state(analysis.primary_emotion)
+        except Exception as e:
+            print(f"[MARK Companion] Text emotion error: {e}")
+
+        # ── Smart Intent Router (Local Skills & Media Controller) ────────────
+        try:
+            from core.intent_router import get_intent_router
+            router = get_intent_router()
+            handled, response, meta = router.route(text, context=self)
+            if handled:
+                print(f"[MARK Router] Handled locally: '{text}' → {response}")
+                self.ui.write_log(f"You: {text}")
+                self.ui.write_log(f"{self._asst_name}: {response}")
+                self._session_log.append(f"User: {text}")
+                self._session_log.append(f"{self._asst_name}: {response}")
+                try:
+                    from core.companion import get_companion_manager
+                    get_companion_manager().track_turn("assistant", response)
+                except Exception:
+                    pass
+                if meta and hasattr(self.ui._win, "_media_card"):
+                    if meta.get("media_update"):
+                        self.ui._win._media_card.update_track(meta["media_update"])
+                    elif meta.get("type") == "media_volume" and meta.get("volume") is not None:
+                        self.ui._win._media_card.update_track({"volume": meta["volume"]})
+                return
+        except Exception as e:
+            print(f"[MARK Router] Routing exception: {e}")
+
+        if not self.session:
             return
         asyncio.run_coroutine_threadsafe(
             self.session.send_client_content(
@@ -1101,6 +1168,47 @@ class JarvisLive:
                 pass
         self.ui.write_log("SYS: Interrupted — listening...")
 
+    def handle_wake_interruption(self) -> None:
+        """Called when user says 'MARK' while the assistant is mid-speech.
+        Immediately stops assistant speech, delivers spoken acknowledgment
+        ('हाँ बोलिए, सुन रहा हूँ' / 'Yes, I am listening'), and sets state to LISTENING.
+        """
+        loop = getattr(self, "_loop", None)
+        if not loop or loop.is_closed():
+            self.interrupt()
+            return
+
+        def _apply():
+            # 1. Stop current speech immediately
+            self.interrupt()
+
+            # 2. Determine acknowledgment text based on active language
+            from core.language_manager import is_hindi
+            is_hi = is_hindi()
+            ack_text = "हाँ बोलिए, सुन रहा हूँ।" if is_hi else "Yes, I am listening."
+            self.ui.write_log(f"{self._asst_name}: {ack_text}")
+
+            # 3. Stream acknowledgment audio to speakers and visemes
+            ack_file = BASE_DIR / "assets" / "audio" / ("wake_ack_hi.pcm" if is_hi else "wake_ack_en.pcm")
+            if ack_file.is_file() and self.audio_in_queue is not None:
+                try:
+                    self._interrupted = False
+                    raw = ack_file.read_bytes()
+                    _SLICE = 2400
+                    for i in range(0, len(raw), _SLICE):
+                        self.audio_in_queue.put_nowait(raw[i : i + _SLICE])
+                    if self._turn_done_event:
+                        self._turn_done_event.set()
+                except Exception as e:
+                    print(f"[JARVIS] Wake ack audio queue error: {e}")
+                    self.set_speaking(False)
+                    self.ui.set_state("LISTENING")
+            else:
+                self.set_speaking(False)
+                self.ui.set_state("LISTENING")
+
+        loop.call_soon_threadsafe(_apply)
+
     def speak(self, text: str):
         if not self._loop or not self.session:
             return
@@ -1207,6 +1315,32 @@ class JarvisLive:
         })
 
         parts = [time_ctx, identity_ctx]
+        from core.language_manager import get_current_language
+        lang_rule = (
+            "[LANGUAGE RESTRICTION & PREFERENCE]\n"
+            "You support ONLY TWO LANGUAGES: Hindi (hi-IN) and English (en-US).\n"
+            f"Your current active language is {get_current_language()}.\n"
+            "Always respond in natural conversational Hindi / Hinglish unless the user explicitly requests English.\n"
+            "If the user says 'Speak in English', respond in English.\n"
+            "If the user says 'Hindi mein bolo', respond in Hindi.\n"
+            "Never speak or switch to any other language (no Turkish, Korean, French, Spanish, etc.).\n"
+        )
+        parts.append(lang_rule)
+        media_rule = (
+            "[MEDIA & DEFAULT BROWSER]\n"
+            "Mozilla Firefox is your default browser for all web searches, URLs, YouTube, and browsing.\n"
+            "When the user asks to play any song, music, artist, or video (e.g. 'play Dil Ibadat', "
+            "'play Arijit Singh', 'play relaxing music'), call youtube_video with action='play' "
+            "so it plays audibly in Firefox and displays on the currently playing HUD card.\n"
+            "Never use video_player for music or songs.\n"
+        )
+        parts.append(media_rule)
+        try:
+            from core.companion import get_companion_manager
+            companion_directive = get_companion_manager().get_companion_prompt_directive(self._user_name or "User")
+            parts.append(companion_directive)
+        except Exception as e:
+            print(f"[MARK] Companion directive injection error: {e}")
         if mem_str:
             parts.append(mem_str)
         parts.append(sys_prompt)
@@ -1323,6 +1457,38 @@ class JarvisLive:
         _t_tool = time.monotonic()
         self.ui.set_state("THINKING")
 
+        from core import gatekeeper
+        decision = gatekeeper.evaluate_action(name, args)
+        if decision.is_blocked:
+            print(f"[SECURITY POLICY BLOCKED] {name}: {decision.reason}")
+            self.ui.write_log(f"SEC: Blocked '{name}' — {decision.reason}")
+            gatekeeper.log_security_event("CENTRAL_DISPATCH", name, args, "BLOCK", decision.reason)
+            if not self.ui.muted:
+                self.ui.set_state("LISTENING")
+            return types.FunctionResponse(
+                id=fc.id, name=name,
+                response={"result": f"[SECURITY POLICY BLOCKED] {decision.reason}"}
+            )
+
+        if decision.requires_confirmation:
+            print(f"[SECURITY CONFIRMATION] {name}: {decision.reason}")
+            self.ui.write_log(f"SEC: Confirmation required for '{name}'")
+            gatekeeper.log_security_event("CENTRAL_DISPATCH", name, args, "REQUIRE_USER_CONFIRMATION", decision.reason)
+            title = decision.confirmation_title or f"Confirm '{name}'"
+            detail = decision.confirmation_detail or decision.reason
+            def _confirmed_run():
+                if self._action_registry.has(name):
+                    _ctx = {"player": self.ui, "speak": self.speak, "response": None, "session_memory": None}
+                    return self._action_registry.run(name, args, _ctx)
+                return "Confirmed action executed."
+            pending_msg = confirm_gate.request(key=name, title=title, detail=detail, run=_confirmed_run)
+            if not self.ui.muted:
+                self.ui.set_state("LISTENING")
+            return types.FunctionResponse(
+                id=fc.id, name=name,
+                response={"result": pending_msg}
+            )
+
 
         if name == "save_memory":
             category = args.get("category", "notes")
@@ -1330,6 +1496,11 @@ class JarvisLive:
             value    = args.get("value", "")
             if key and value:
                 update_memory({category: {key: {"value": value}}})
+                try:
+                    from core.user_memory import save_explicit_memory
+                    save_explicit_memory(value, key=key)
+                except Exception as e:
+                    print(f"[Memory] sync explicit error: {e}")
                 print(f"[Memory] 💾 save_memory: {category}/{key} = {value}")
             if not self.ui.muted:
                 self.ui.set_state("LISTENING")
@@ -1338,6 +1509,7 @@ class JarvisLive:
                 response={"result": "ok", "silent": True}
             )
 
+        self.ui.set_state("EXECUTING")
         loop   = asyncio.get_event_loop()
         result = "Done."
 
@@ -1541,24 +1713,22 @@ class JarvisLive:
             with self._speaking_lock:
                 jarvis_speaking = self._is_speaking
 
-            # ── Barge-in ─────────────────────────────────────────────────────
-            # While JARVIS talks the mic is not streamed, but it is still worth
-            # listening to locally: if the user starts speaking, cut the answer
-            # short the way a person would stop when interrupted.
-            #
-            # The whole difficulty is echo — on speakers the mic hears JARVIS.
-            # So the test is not "is the mic loud" but "is the mic louder than
-            # the echo of what we are playing right now", sustained long enough
-            # that a cough or a keystroke cannot trigger it.
+            # ── Barge-in (Real-Time Voice Interruption on 'MARK') ─────────────
+            # While MARK talks, monitor microphone specifically for the user calling 'MARK'.
+            # Background voices, ambient noise and general conversation do NOT interrupt.
+            # If the user says 'MARK', immediately stop speaking, say 'हाँ बोलिए, सुन रहा हूँ',
+            # and switch to LISTENING.
             if jarvis_speaking:
-                # Nothing is streamed while JARVIS talks.
-                #
-                # Interrupting by voice used to live here: `EchoGuard` can pick a
-                # user out from under our own echo, and `core/echo.py` still does
-                # that for the tail below. Re-enabling is small — classify each
-                # block here and call interrupt() after `required_blocks` of
-                # agreement — but it depends on the listener's room, so it stays
-                # out until it can be tried on real hardware.
+                try:
+                    from core.brain.audio_interrupter import get_audio_interrupter
+                    interrupter = get_audio_interrupter(
+                        wake_callback=self.handle_wake_interruption,
+                        callback=self.interrupt,
+                        echo_guard=self._echo
+                    )
+                    interrupter.process_mic_block(indata, is_assistant_speaking=True)
+                except Exception as e:
+                    pass
                 return
 
             # ── Echo tail ────────────────────────────────────────────────────
@@ -1748,6 +1918,7 @@ class JarvisLive:
                             if txt:
                                 in_buf.append(txt)
                                 self._last_user_speech = time.monotonic()
+                                self._interrupted = False
 
                         if sc.turn_complete:
                             if self._turn_done_event:
@@ -1767,6 +1938,23 @@ class JarvisLive:
                                 self._last_out_logged = ""   # new exchange
                                 self.ui.write_log(f"You: {full_in}")
                                 self._session_log.append(f"User: {full_in}")
+                                try:
+                                    from core.user_memory import is_explicit_memory_command, save_explicit_memory
+                                    is_mem, action, content = is_explicit_memory_command(full_in)
+                                    if is_mem and action == "store":
+                                        save_explicit_memory(content)
+                                        print(f"[MARK Voice Memory] Automatically saved explicit memory from speech: '{content}'")
+                                except Exception as e:
+                                    print(f"[MARK Voice Memory] Auto-save error: {e}")
+                                try:
+                                    from core.companion import get_companion_manager, analyze_emotion
+                                    cm = get_companion_manager()
+                                    analysis = analyze_emotion(full_in)
+                                    cm.track_turn("user", full_in, emotion=analysis.primary_emotion)
+                                    if analysis.primary_emotion and analysis.primary_emotion != "IDLE":
+                                        self.ui.set_state(analysis.primary_emotion)
+                                except Exception as e:
+                                    print(f"[MARK Companion] Voice turn emotion error: {e}")
                                 if self._dashboard:
                                     asyncio.create_task(self._dashboard.broadcast({
                                         "type": "log", "speaker": "user",
@@ -1786,6 +1974,11 @@ class JarvisLive:
                                 self._last_out_logged = full_out
                                 self.ui.write_log(f"{self._asst_name}: {full_out}")
                                 self._session_log.append(f"{self._asst_name}: {full_out}")
+                                try:
+                                    from core.companion import get_companion_manager
+                                    get_companion_manager().track_turn("assistant", full_out)
+                                except Exception:
+                                    pass
                                 if self._dashboard:
                                     asyncio.create_task(self._dashboard.broadcast({
                                         "type": "log", "speaker": "jarvis",
@@ -1933,11 +2126,21 @@ class JarvisLive:
                         self._out_level = max(f[0] for f in frames)
                         self._echo.note_output(pcm, RECEIVE_SAMPLE_RATE,
                                                self._out_level)
+                        try:
+                            from core.brain.audio_interrupter import get_audio_interrupter
+                            get_audio_interrupter(echo_guard=self._echo).note_output(pcm, RECEIVE_SAMPLE_RATE, self._out_level)
+                        except Exception:
+                            pass
                     else:
                         lvl = _pcm_level(pcm)
                         self.ui.set_audio_level(lvl)
                         self._out_level = lvl
                         self._echo.note_output(pcm, RECEIVE_SAMPLE_RATE, lvl)
+                        try:
+                            from core.brain.audio_interrupter import get_audio_interrupter
+                            get_audio_interrupter(echo_guard=self._echo).note_output(pcm, RECEIVE_SAMPLE_RATE, lvl)
+                        except Exception:
+                            pass
                 except Exception:
                     pass
 
@@ -1953,7 +2156,43 @@ class JarvisLive:
             stream.stop()
             stream.close()
 
-    # ── Morning briefing ────────────────────────────────────────────────────────
+    # ── Startup greeting & morning briefing ──────────────────────────────────────
+
+    async def _send_startup_greeting(self) -> None:
+        """Startup greeting in natural Hindi (or English if selected)."""
+        await asyncio.sleep(0.4)
+        if not self.session:
+            return
+
+        from core.language_manager import is_hindi
+        name = self._user_name or "User"
+
+        try:
+            from core.companion import get_companion_manager
+            p = get_companion_manager().get_startup_greeting_prompt(name, is_hindi())
+        except Exception:
+            if is_hindi():
+                p = (
+                    f"Greet {name} sir warmly on launch in natural conversational Hindi / Hinglish. "
+                    f"Like a close friend, say hello and ask how their day is going. "
+                    f"1-2 short friendly sentences. Do not use canned robotic templates or call any tools."
+                )
+            else:
+                p = (
+                    f"Greet {name} warmly on launch in natural English as a close companion. "
+                    f"1-2 short friendly sentences. Do not use canned robotic templates or call any tools."
+                )
+
+        try:
+            if self._turn_done_event:
+                self._turn_done_event.clear()
+            await self.session.send_client_content(
+                turns={"role": "user", "parts": [{"text": p}]},
+                turn_complete=True,
+            )
+            print("[MARK] Startup greeting sent in Hindi.")
+        except Exception as e:
+            print(f"[MARK] Startup greeting error: {e}")
 
     async def _send_startup_briefing(self) -> None:
         """
@@ -2551,12 +2790,13 @@ class JarvisLive:
                     if self._engine is not None:
                         tg.create_task(self._engine.warmup())
 
-                    # Morning briefing — fires once per process launch (if enabled).
-                    # Skipped in wake-word mode: it comes up asleep, and a briefing
-                    # would mean talking while "asleep".
-                    if not self._briefing_sent and get_brief_enabled() and self._awake:
+                    # Startup greeting / morning briefing — fires once per launch
+                    if not self._briefing_sent and self._awake:
                         self._briefing_sent = True
-                        tg.create_task(self._send_startup_briefing())
+                        if get_brief_enabled():
+                            tg.create_task(self._send_startup_briefing())
+                        else:
+                            tg.create_task(self._send_startup_greeting())
 
             except KeyboardInterrupt:
                 raise

@@ -36,6 +36,14 @@ def save_api_keys(gemini_api_key: str) -> None:
 
 def load_api_keys() -> dict:
     if not CONFIG_FILE.exists():
+        example_path = CONFIG_DIR / "api_keys.json.example"
+        if example_path.exists():
+            import shutil
+            try:
+                shutil.copyfile(example_path, CONFIG_FILE)
+            except Exception:
+                pass
+    if not CONFIG_FILE.exists():
         return {}
     try:
         return json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
@@ -44,11 +52,17 @@ def load_api_keys() -> dict:
         return {}
 
 def get_gemini_key() -> str | None:
-    return load_api_keys().get("gemini_api_key")
+    env_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if env_key and env_key != "YOUR_GEMINI_API_KEY_HERE":
+        return env_key
+    key = load_api_keys().get("gemini_api_key")
+    if key and key != "YOUR_GEMINI_API_KEY_HERE":
+        return key
+    return env_key or None
 
 def is_configured() -> bool:
     key = get_gemini_key()
-    return bool(key and len(key) > 15)
+    return bool(key and len(key) > 15 and key != "YOUR_GEMINI_API_KEY_HERE")
 
 
 def get_assistant_name() -> str:

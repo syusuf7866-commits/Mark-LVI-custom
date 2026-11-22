@@ -72,18 +72,44 @@ def _desktop_search(app_name: str) -> bool:
     verified from its own return value — which is fine, because nothing here is
     trusted on its own any more; the process table decides.
     """
-    if not _PYAUTOGUI:
-        return False
     try:
         if _SYSTEM == "Darwin":
+            if not _PYAUTOGUI:
+                return False
             pyautogui.hotkey("command", "space")
+            time.sleep(_SEARCH_SETTLE)
+            pyautogui.write(app_name, interval=0.05)
+            time.sleep(_SEARCH_SETTLE)
+            pyautogui.press("enter")
+            return True
+        elif _SYSTEM == "Linux":
+            try:
+                from core import desktop_interaction
+                ctrl = desktop_interaction.get_controller()
+                ctrl.press_key("super")
+                time.sleep(_SEARCH_SETTLE)
+                ctrl.type_text(app_name)
+                time.sleep(_SEARCH_SETTLE)
+                ctrl.press_key("enter")
+                return True
+            except Exception:
+                if not _PYAUTOGUI:
+                    return False
+                pyautogui.press("win")
+                time.sleep(_SEARCH_SETTLE)
+                pyautogui.write(app_name, interval=0.05)
+                time.sleep(_SEARCH_SETTLE)
+                pyautogui.press("enter")
+                return True
         else:
+            if not _PYAUTOGUI:
+                return False
             pyautogui.press("win")
-        time.sleep(_SEARCH_SETTLE)
-        pyautogui.write(app_name, interval=0.05)
-        time.sleep(_SEARCH_SETTLE)
-        pyautogui.press("enter")
-        return True
+            time.sleep(_SEARCH_SETTLE)
+            pyautogui.write(app_name, interval=0.05)
+            time.sleep(_SEARCH_SETTLE)
+            pyautogui.press("enter")
+            return True
     except Exception as exc:
         print(f"[open_app] desktop search failed: {exc}")
         return False
@@ -159,15 +185,45 @@ _LINUX_TERMINALS = [
 
 
 def _launch_linux(app_name: str) -> bool:
+    # 1. Resolve via native desktop entry first.
+    # Launching via gtk-launch or gio launch creates an official XDG startup notification
+    # token so GNOME Mutter grants immediate foreground priority to the new window.
+    did = appidentity.resolve_desktop_id(app_name)
+    if did:
+        try:
+            subprocess.Popen(
+                ["gtk-launch", did],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            return True
+        except Exception:
+            pass
+
+    desktop_file = appidentity.find_desktop_file(app_name)
+    if desktop_file:
+        try:
+            subprocess.Popen(
+                ["gio", "launch", desktop_file],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            return True
+        except Exception:
+            pass
+
     # "terminal" means whichever one this distribution actually ships.
-    if app_name in ("x-terminal-emulator", "gnome-terminal", "terminal"):
+    if app_name in ("x-terminal-emulator", "gnome-terminal", "terminal", "console"):
         for term in _LINUX_TERMINALS:
             path = shutil.which(term)
             if not path:
                 continue
             try:
                 subprocess.Popen(
-                    [path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+                    [path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    start_new_session=True,
                 )
                 return True
             except Exception:
@@ -182,7 +238,8 @@ def _launch_linux(app_name: str) -> bool:
     if binary:
         try:
             subprocess.Popen(
-                [binary], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+                [binary], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                start_new_session=True,
             )
             return True
         except Exception:
@@ -263,7 +320,9 @@ def _launch_and_verify(player, spoken: str, launcher_name: str,
             spoken, before, timeout=_LAUNCH_TIMEOUT
         )
         if appeared is not None:
-            _log(player, f"JARVIS: {appeared.label} is open.")
+            time.sleep(0.4)
+            appidentity.focus(appeared)
+            _log(player, f"JARVIS: {appeared.label} is open and focused in the foreground.")
             return
 
         if not requested:

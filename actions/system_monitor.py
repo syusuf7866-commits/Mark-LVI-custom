@@ -4,6 +4,7 @@ Zero subprocess calls on all platforms — uses ctypes/pynvml/psutil/wmi only.
 """
 import ctypes
 import platform
+import subprocess
 import time
 
 import psutil
@@ -117,6 +118,44 @@ def get_system_status() -> dict:
     temp = _get_cpu_temp()
     gpu  = _get_gpu_usage()
 
+    # Battery percentage and charging status
+    battery_info = None
+    try:
+        b = psutil.sensors_battery()
+        if b:
+            battery_info = {
+                "percent": round(b.percent, 1),
+                "charging": b.power_plugged,
+            }
+    except Exception:
+        pass
+
+    # Disk usage
+    disk_info = None
+    try:
+        d = psutil.disk_usage("/")
+        disk_info = {
+            "percent": round(d.percent, 1),
+            "used_gb": round(d.used / (1024 ** 3), 1),
+            "total_gb": round(d.total / (1024 ** 3), 1),
+        }
+    except Exception:
+        pass
+
+    # Wi-Fi connection status (read-only query)
+    wifi_status = "Disconnected"
+    try:
+        r = subprocess.run(["nmcli", "-t", "-f", "TYPE,STATE,CONNECTION", "dev"],
+                           capture_output=True, text=True, timeout=2.0)
+        if r.returncode == 0:
+            for line in r.stdout.splitlines():
+                parts = line.strip().split(":")
+                if len(parts) >= 3 and parts[0] == "wifi" and parts[1] == "connected":
+                    wifi_status = f"Connected ({parts[2]})"
+                    break
+    except Exception:
+        pass
+
     boot_time   = psutil.boot_time()
     uptime_secs = time.time() - boot_time
     uptime_h    = int(uptime_secs // 3600)
@@ -129,6 +168,9 @@ def get_system_status() -> dict:
         "ram_total_gb":  round(ram.total  / 1024 ** 3, 1),
         "cpu_temp_c":    round(temp, 1) if temp > 0 else None,
         "gpu_percent":   round(gpu,  1) if gpu  >= 0 else None,
+        "battery":       battery_info,
+        "disk":          disk_info,
+        "wifi":          wifi_status,
         "uptime":        f"{uptime_h}h {uptime_m}m",
         "process_count": len(psutil.pids()),
     }

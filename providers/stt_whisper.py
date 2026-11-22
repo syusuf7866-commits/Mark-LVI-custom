@@ -179,15 +179,25 @@ class WhisperSTT:
     _LANG_MIN_CHARS = 12
 
     def _accept_language(self, code: str, confidence: float, text: str) -> None:
-        """Update the language the voice follows — only on real evidence.
+        """Update the language the voice follows — STRICTLY HINDI (hi) OR ENGLISH (en) ONLY.
 
-        The FIRST detection is always taken, whatever it scores: at the start of
-        a session there is nothing to keep, and refusing to choose would leave
-        the assistant with no language at all.
+        Disables all other languages to prevent language drift or incorrect phonetic guessing.
+        Spoken Urdu (ur) is automatically mapped to Hindi (hi).
         """
         code = code.strip().lower()
-        if not code:
+        if code == "ur":
+            code = "hi"
+        # Strict restriction: only Hindi and English allowed
+        if code not in ("hi", "en"):
+            # Ignore unsupported language detections
+            if not self.detected_language:
+                try:
+                    from core.language_manager import get_language_code
+                    self.detected_language = get_language_code()
+                except Exception:
+                    self.detected_language = "hi"
             return
+
         if not self.detected_language:
             self.detected_language = code
             return
@@ -197,6 +207,11 @@ class WhisperSTT:
             print(f"[STT] language {self.detected_language} -> {code} "
                   f"({confidence:.0%}, {len(text)} chars)")
             self.detected_language = code
+            try:
+                from core.language_manager import set_language
+                set_language("Hindi" if code == "hi" else "English")
+            except Exception:
+                pass
             return
         print(f"[STT] ignoring language guess {code} ({confidence:.0%}, "
               f"{len(text)} chars) - keeping {self.detected_language}")

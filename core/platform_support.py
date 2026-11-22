@@ -118,19 +118,29 @@ def detect() -> Support:
         return support
 
     if session == "wayland":
-        # The whole point of Wayland is that one client cannot drive another.
-        # XWayland covers apps that ask for X11, but synthetic input into
-        # native Wayland windows is not available to us at all.
+        # Native GNOME Mutter PipeWire ScreenCast + RemoteDesktop input injection
+        mutter_ready = False
+        try:
+            from core import screen_capture, desktop_interaction
+            mutter_ready = screen_capture.is_available() and desktop_interaction.is_available()
+        except Exception:
+            pass
+
+        if mutter_ready:
+            support.can_control_input = True
+            support.can_capture_screen = True
+            support.can_focus_windows = True
+            support.notes.append(
+                "Wayland session with native GNOME Mutter ScreenCast and RemoteDesktop input injection active."
+            )
+            return support
+
         support.can_control_input = False
         support.can_capture_screen = False
         support.can_focus_windows = False
         support.notes.append(
-            "This is a Wayland session, which does not let one program type, "
-            "click, capture the screen or raise another program's window — by "
-            "design, not by fault. Opening applications, files, the web, "
-            "memory and the whole voice pipeline are unaffected. Logging out "
-            "and choosing an Xorg session at the login screen restores the "
-            "rest."
+            "This is a Wayland session without Mutter RemoteDesktop/ScreenCast support. "
+            "Opening applications, files, the web, memory and voice pipeline are unaffected."
         )
         return support
 

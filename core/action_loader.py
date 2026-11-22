@@ -159,6 +159,14 @@ class ActionRegistry:
         if rec is None or not rec.valid:
             return f"Action '{name}' is not available."
         try:
+            from core import gatekeeper
+            decision = gatekeeper.evaluate_action(name, parameters or {})
+            if decision.is_blocked:
+                gatekeeper.log_security_event("ACTION_REGISTRY", name, parameters or {}, "BLOCK", decision.reason)
+                return f"[SECURITY POLICY BLOCKED] {decision.reason}"
+        except Exception:
+            pass
+        try:
             return _call_handler(rec.handler, parameters, ctx or {}) or "Done."
         except Exception as e:
             self._logger(f"Action '{name}' crashed during run(): {e}")

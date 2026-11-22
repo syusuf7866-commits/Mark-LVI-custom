@@ -121,6 +121,14 @@ class PluginRegistry:
         if not get_plugin_enabled(name):
             return f"The '{name}' plugin is currently disabled."
         try:
+            from core import gatekeeper
+            decision = gatekeeper.evaluate_action(name, parameters or {})
+            if decision.is_blocked:
+                gatekeeper.log_security_event("PLUGIN_REGISTRY", name, parameters or {}, "BLOCK", decision.reason)
+                return f"[SECURITY POLICY BLOCKED] {decision.reason}"
+        except Exception:
+            pass
+        try:
             return _call_run(rec.run, parameters, player, session_memory) or "Done."
         except Exception as e:
             self._logger(f"Plugin '{name}' crashed during run(): {e}")

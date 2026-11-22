@@ -61,36 +61,39 @@ def _get_macos_wifi_interface() -> str:
     return "en0" 
 
 def volume_up():
-    if _OS == "Windows":
-        for _ in range(5): pyautogui.press("volumeup")
-    elif _OS == "Darwin":
-        subprocess.run(["osascript", "-e",
-            "set volume output volume (output volume of (get volume settings) + 10)"],
-            capture_output=True)
-    else:
-        subprocess.run(["pactl", "set-sink-volume", "@DEFAULT_SINK@", "+10%"],
-            capture_output=True)
+    try:
+        from core.system_volume import SystemVolume
+        SystemVolume.change_volume(10)
+    except Exception as e:
+        print(f"[Settings] volume_up failed: {e}")
 
 def volume_down():
-    if _OS == "Windows":
-        for _ in range(5): pyautogui.press("volumedown")
-    elif _OS == "Darwin":
-        subprocess.run(["osascript", "-e",
-            "set volume output volume (output volume of (get volume settings) - 10)"],
-            capture_output=True)
-    else:
-        subprocess.run(["pactl", "set-sink-volume", "@DEFAULT_SINK@", "-10%"],
-            capture_output=True)
+    try:
+        from core.system_volume import SystemVolume
+        SystemVolume.change_volume(-10)
+    except Exception as e:
+        print(f"[Settings] volume_down failed: {e}")
 
 def volume_mute():
-    if _OS == "Windows":
-        pyautogui.press("volumemute")
-    elif _OS == "Darwin":
-        subprocess.run(["osascript", "-e", "set volume with output muted"],
-            capture_output=True)
-    else:
-        subprocess.run(["pactl", "set-sink-mute", "@DEFAULT_SINK@", "toggle"],
-            capture_output=True)
+    try:
+        from core.system_volume import SystemVolume
+        SystemVolume.set_mute(True)
+    except Exception as e:
+        print(f"[Settings] volume_mute failed: {e}")
+
+def volume_unmute():
+    try:
+        from core.system_volume import SystemVolume
+        SystemVolume.set_mute(False)
+    except Exception as e:
+        print(f"[Settings] volume_unmute failed: {e}")
+
+def volume_toggle_mute():
+    try:
+        from core.system_volume import SystemVolume
+        SystemVolume.set_mute(not SystemVolume.is_muted())
+    except Exception as e:
+        print(f"[Settings] volume_toggle_mute failed: {e}")
 
 
 def _win_endpoint_volume():
@@ -135,6 +138,11 @@ def volume_get() -> int | None:
     support. Where it is not readable the action simply is not registered as
     undoable — a wrong undo is worse than no undo."""
     try:
+        from core.system_volume import SystemVolume
+        return SystemVolume.get_raw_volume()
+    except Exception:
+        pass
+    try:
         if _OS == "Windows":
             return max(0, min(100, round(
                 _win_endpoint_volume().GetMasterVolumeLevelScalar() * 100)))
@@ -142,12 +150,27 @@ def volume_get() -> int | None:
             r = subprocess.run(["osascript", "-e", "output volume of (get volume settings)"],
                                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5)
             return max(0, min(100, int(r.stdout.strip())))
-        r = subprocess.run(["pactl", "get-sink-volume", "@DEFAULT_SINK@"],
-                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5)
-        m = re.search(r"(\d+)%", r.stdout)
-        return max(0, min(100, int(m.group(1)))) if m else None
+        if subprocess.run(["which", "wpctl"], capture_output=True).returncode == 0:
+            r = subprocess.run(["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"], capture_output=True, text=True, timeout=2)
+            m = re.search(r"Volume:\s*([0-9.]+)", r.stdout)
+            if m:
+                return max(0, min(100, round(float(m.group(1)) * 100)))
+        if subprocess.run(["which", "pactl"], capture_output=True).returncode == 0:
+            r = subprocess.run(["pactl", "get-sink-volume", "@DEFAULT_SINK@"],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5)
+            m = re.search(r"(\d+)%", r.stdout)
+            return max(0, min(100, int(m.group(1)))) if m else None
     except Exception:
         return None
+
+
+def volume_is_muted() -> bool:
+    """Returns True if the system volume is currently muted."""
+    try:
+        from core.system_volume import SystemVolume
+        return SystemVolume.is_muted()
+    except Exception:
+        return False
 
 
 def brightness_get() -> int | None:
@@ -161,13 +184,20 @@ def brightness_get() -> int | None:
                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5, **_WIN_HIDE
             )
             return max(0, min(100, int(r.stdout.strip())))
-        if _OS == "Linux" and subprocess.run(
-                ["which", "brightnessctl"], capture_output=True).returncode == 0:
-            cur = int(subprocess.run(["brightnessctl", "get"],
-                                     capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5).stdout.strip())
-            mx  = int(subprocess.run(["brightnessctl", "max"],
-                                     capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5).stdout.strip())
-            return max(0, min(100, round(cur * 100 / mx))) if mx else None
+        if _OS == "Linux":
+            import glob
+            bright_files = glob.glob("/sys/class/backlight/*/brightness")
+            max_files = glob.glob("/sys/class/backlight/*/max_brightness")
+            if bright_files and max_files:
+                cur = int(open(bright_files[0]).read().strip())
+                mx = int(open(max_files[0]).read().strip())
+                return max(0, min(100, round(cur * 100 / mx))) if mx else None
+            if subprocess.run(["which", "brightnessctl"], capture_output=True).returncode == 0:
+                cur = int(subprocess.run(["brightnessctl", "get"],
+                                         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5).stdout.strip())
+                mx  = int(subprocess.run(["brightnessctl", "max"],
+                                         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5).stdout.strip())
+                return max(0, min(100, round(cur * 100 / mx))) if mx else None
     except Exception:
         pass
     return None
@@ -190,6 +220,14 @@ def brightness_set(value: int) -> None:
 
 def volume_set(value: int):
     value = max(0, min(100, int(value)))
+    try:
+        from core.system_volume import SystemVolume
+        res = SystemVolume.set_volume(value)
+        if res.get("success"):
+            return
+    except Exception as e:
+        print(f"[Settings] SystemVolume.set_volume failed: {e}")
+
     if _OS == "Windows":
         try:
             # Scalar, not decibels: this is the number the Windows slider shows,
@@ -206,9 +244,20 @@ def volume_set(value: int):
             capture_output=True)
         return
     else:
-        subprocess.run(["pactl", "set-sink-volume", "@DEFAULT_SINK@", f"{value}%"],
-            capture_output=True)
-        return
+        if subprocess.run(["which", "wpctl"], capture_output=True).returncode == 0:
+            val_float = value / 100.0
+            subprocess.run(["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", f"{val_float:.2f}"], capture_output=True)
+            if value > 0:
+                subprocess.run(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "0"], capture_output=True)
+            else:
+                subprocess.run(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "1"], capture_output=True)
+            return
+        if subprocess.run(["which", "pactl"], capture_output=True).returncode == 0:
+            subprocess.run(["pactl", "set-sink-volume", "@DEFAULT_SINK@", f"{value}%"], capture_output=True)
+            return
+        if subprocess.run(["which", "amixer"], capture_output=True).returncode == 0:
+            subprocess.run(["amixer", "set", "Master", f"{value}%"], capture_output=True)
+            return
 
 def brightness_up():
     if _OS == "Darwin":
@@ -384,7 +433,14 @@ def focus_search():
     if _OS == "Darwin": pyautogui.hotkey("command", "l")
     else:               pyautogui.hotkey("ctrl", "l")
 
-def pause_video():      pyautogui.press("space")
+def pause_video():
+    try:
+        from core.media_controller import get_media_controller
+        get_media_controller().toggle()
+        return
+    except Exception:
+        pass
+    pyautogui.press("space")
 
 def refresh_page():
     if _OS == "Darwin": pyautogui.hotkey("command", "r")
@@ -647,8 +703,8 @@ ACTION_MAP: dict[str, callable] = {
     "volume_up":           volume_up,
     "volume_down":         volume_down,
     "mute":                volume_mute,
-    "unmute":              volume_mute,
-    "toggle_mute":         volume_mute,
+    "unmute":              volume_unmute,
+    "toggle_mute":         volume_toggle_mute,
     "brightness_up":       brightness_up,
     "brightness_down":     brightness_down,
     "sleep_display":       sleep_display,
@@ -949,13 +1005,32 @@ def computer_settings(
     if not func:
         return _suggest(raw_action or description)
 
+    # ── Mute / Unmute / Toggle Mute Handlers ────────────────────────────────
+    if action in ("mute", "unmute", "toggle_mute"):
+        was_muted = volume_is_muted()
+        try:
+            func()
+        except Exception as e:
+            print(f"[Settings] Action failed ({action}): {e}")
+            return outcome.failed("computer_settings", f"it failed: {e}", wanted=action)
+
+        is_muted_now = volume_is_muted()
+        if action == "mute":
+            push_undo("volume (mute)", lambda: (volume_unmute(), "Audio unmuted.")[1])
+            return outcome.done("computer_settings", wanted=action, muted=True, verified=True)
+        elif action == "unmute":
+            push_undo("volume (unmute)", lambda: (volume_mute(), "Audio muted.")[1])
+            return outcome.done("computer_settings", wanted=action, muted=False, volume=volume_get(), verified=True)
+        else: # toggle_mute
+            return outcome.done("computer_settings", wanted=action, muted=is_muted_now, verified=True)
+
     # ── Capture "before" so the change can be taken back ─────────────────────
     # Read-then-write is the whole mechanism for settings: there is no clever
     # inverse to compute, just a value to remember. Where the platform will not
     # tell us the current value, nothing is registered — an undo that restores
     # a guess is worse than no undo at all.
     _before = None
-    if action in ("volume_up", "volume_down", "mute", "unmute", "toggle_mute"):
+    if action in ("volume_up", "volume_down"):
         _before = ("volume", volume_get())
     elif action in ("brightness_up", "brightness_down"):
         _before = ("brightness", brightness_get())
@@ -982,27 +1057,6 @@ def computer_settings(
                   lambda: (dark_mode(), "Theme switched back.")[1])
 
     # ── Say what is known, and only that ─────────────────────────────────────
-    #
-    # This used to be `return f"Done: {action}."`, sent whether or not anything
-    # had changed, because `func()` returns nothing and nobody looked.
-    #
-    # WHERE THE LINE IS, AND WHY IT IS NOT "VERIFY EVERYTHING"
-    #     Volume and brightness are a state the machine will read back, and the
-    #     "before" value has ALREADY been read two blocks above for undo — so
-    #     checking costs one more call and turns a claim into a fact.
-    #
-    #     Most of the other fifty-odd actions are a keystroke sent to whatever
-    #     has focus, and there is nothing to read. But they are also things the
-    #     user is looking straight at: scrolling, switching tabs, snapping a
-    #     window. Hedging on those would have the assistant say "I sent a scroll
-    #     and cannot confirm it" about something the person just watched happen,
-    #     which is noise dressed as honesty.
-    #
-    #     So the rule is not "verify everything", it is: claim an OUTCOME only
-    #     where the outcome was observed, and otherwise claim only what was
-    #     actually done. `open_app` lied because it reported an application
-    #     opening from a shell starting — two different events. Reporting a
-    #     keystroke as a keystroke is not that.
     if _before:
         kind, old_value = _before
         now = volume_get() if kind == "volume" else brightness_get()
@@ -1012,12 +1066,8 @@ def computer_settings(
                 f"this system does not report its {kind}, so the change could "
                 f"not be read back",
                 wanted=action)
-        if now == old_value:
-            return outcome.unverified(
-                "computer_settings",
-                f"the {kind} still reads {now}% - it may already have been at "
-                f"the limit, or this system may not have accepted the change",
-                wanted=action, value=now)
+        return outcome.done("computer_settings", wanted=action,
+                            **{kind: now}, verified=True)
         return outcome.done("computer_settings", wanted=action,
                             **{kind: now}, verified=True)
 

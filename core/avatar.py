@@ -340,6 +340,11 @@ class HoloAvatar:
         st = (state or "").upper()
         thinking = st in ("THINKING", "PROCESSING")
         asleep = st in ("SLEEPING", "STANDBY", "OFFLINE")
+        happy = st in ("HAPPY", "EXCITED")
+        curious = st == "CURIOUS"
+        confused = st == "CONFUSED"
+        empathetic = st in ("EMPATHETIC", "SAD")
+        executing = st in ("EXECUTING", "RUNNING")
 
         if thinking:
             # People look away to think, and hold it. The direction re-rolls
@@ -349,6 +354,26 @@ class HoloAvatar:
                                   random.uniform(0.25, 0.55)]
                 self._bias_at = t + 1.4 + 1.6 * random.random()
             brow_bias, lid_tgt = -0.28, 0.94
+        elif happy:
+            self._bias_tgt = [0.0, 0.12]
+            brow_bias, lid_tgt = 0.28, 1.05
+            self._yaw += 0.03 * math.sin(t * 2.5)
+        elif curious:
+            self._bias_tgt = [0.18, 0.10]
+            brow_bias, lid_tgt = 0.15, 1.0
+            self._pitch += 0.04
+            self._yaw += 0.06
+        elif confused:
+            self._bias_tgt = [-0.15, -0.08]
+            brow_bias, lid_tgt = -0.22, 0.90
+            self._pitch -= 0.03
+        elif empathetic:
+            self._bias_tgt = [0.0, -0.15]
+            brow_bias, lid_tgt = -0.08, 0.88
+            self._pitch -= 0.05
+        elif executing:
+            self._bias_tgt = [0.0, 0.0]
+            brow_bias, lid_tgt = 0.10, 1.0
         elif asleep:
             self._bias_tgt = [0.0, -0.25]
             brow_bias, lid_tgt = -0.05, 0.22
