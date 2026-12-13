@@ -14,7 +14,7 @@ MARK is designed to be **turnkey and ready-to-use**. You only need a free [Googl
 
 ### 1. Clone the Repository
 ```bash
-git clone https://github.com/YOUR_USERNAME/Mark-LVI.git
+git clone https://github.com/syusuf7866-commits/Mark-LVI.git
 cd Mark-LVI
 ```
 
